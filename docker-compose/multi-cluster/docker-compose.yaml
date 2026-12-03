@@ -1,0 +1,54 @@
+# Two Temporal clusters with global namespaces enabled, for the temporal_cluster
+# acceptance test. See README.md in this directory.
+services:
+  postgresql:
+    image: postgres:${POSTGRESQL_VERSION:-13}
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: temporal
+    networks:
+      - temporal-multi-cluster
+
+  cluster-a:
+    image: temporalio/auto-setup:${TEMPORAL_VERSION:-1.26.2}
+    depends_on:
+      - postgresql
+    entrypoint: ["/start-cluster.sh"]
+    environment: &cluster-env
+      CLUSTER_NAME: cluster-a
+      INITIAL_FAILOVER_VERSION: "1"
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: temporal
+      POSTGRES_SEEDS: postgresql
+      DBNAME: temporal_a
+      VISIBILITY_DBNAME: temporal_a_visibility
+    volumes:
+      - ./start-cluster.sh:/start-cluster.sh:ro
+    networks:
+      - temporal-multi-cluster
+    ports:
+      - ${CLUSTER_A_PORT:-7233}:7233
+
+  cluster-b:
+    image: temporalio/auto-setup:${TEMPORAL_VERSION:-1.26.2}
+    depends_on:
+      - postgresql
+    entrypoint: ["/start-cluster.sh"]
+    environment:
+      <<: *cluster-env
+      CLUSTER_NAME: cluster-b
+      INITIAL_FAILOVER_VERSION: "2"
+      DBNAME: temporal_b
+      VISIBILITY_DBNAME: temporal_b_visibility
+    volumes:
+      - ./start-cluster.sh:/start-cluster.sh:ro
+    networks:
+      - temporal-multi-cluster
+    ports:
+      - ${CLUSTER_B_PORT:-7234}:7233
+
+networks:
+  temporal-multi-cluster:
+    name: temporal-multi-cluster

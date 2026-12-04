@@ -517,14 +517,7 @@ resource "temporal_schedule" "test" {
 }
 `, scheduleName)
 
-	describe := func() (*workflowservice.DescribeScheduleResponse, workflowservice.WorkflowServiceClient, error) {
-		client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
-		describeResp, err := client.DescribeSchedule(context.Background(), &workflowservice.DescribeScheduleRequest{
-			Namespace:  "default",
-			ScheduleId: scheduleName,
-		})
-		return describeResp, client, err
-	}
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -534,19 +527,11 @@ resource "temporal_schedule" "test" {
 			},
 			{
 				PreConfig: func() {
-					describeResp, client, err := describe()
-					if err != nil {
-						t.Fatal(err)
-					}
-					schedule := describeResp.GetSchedule()
-					schedule.Spec = &schedulev1.ScheduleSpec{
-						CronString: []string{"30 9 * * *"},
-						Interval:   []*schedulev1.IntervalSpec{{Interval: durationpb.New(90 * time.Minute)}},
-					}
-					_, err = client.UpdateSchedule(context.Background(), &workflowservice.UpdateScheduleRequest{
-						Namespace:  "default",
-						ScheduleId: scheduleName,
-						Schedule:   schedule,
+					err := testAccUpdateSchedule(client, scheduleName, func(schedule *schedulev1.Schedule) {
+						schedule.Spec = &schedulev1.ScheduleSpec{
+							CronString: []string{"30 9 * * *"},
+							Interval:   []*schedulev1.IntervalSpec{{Interval: durationpb.New(90 * time.Minute)}},
+						}
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -566,12 +551,13 @@ resource "temporal_schedule" "test" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.cron_items.0", "15 8 * * *"),
 					func(*terraform.State) error {
-						describeResp, _, err := describe()
+						spec, err := testAccScheduleSpec(client, scheduleName)
 						if err != nil {
 							return err
 						}
-						calendars := describeResp.GetSchedule().GetSpec().GetStructuredCalendar()
-						if len(calendars) != 1 || calendars[0].GetHour()[0].GetStart() != 8 || calendars[0].GetMinute()[0].GetStart() != 15 {
+						calendars := spec.GetStructuredCalendar()
+						if len(calendars) != 1 || len(calendars[0].GetHour()) != 1 || len(calendars[0].GetMinute()) != 1 ||
+							calendars[0].GetHour()[0].GetStart() != 8 || calendars[0].GetMinute()[0].GetStart() != 15 {
 							return fmt.Errorf("the schedule was not restored on the server: %v", calendars)
 						}
 						return nil
@@ -582,8 +568,29 @@ resource "temporal_schedule" "test" {
 	})
 }
 
+func testAccScheduleSpec(client workflowservice.WorkflowServiceClient, scheduleName string) (*schedulev1.ScheduleSpec, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	describeResp, err := client.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+	return describeResp.GetSchedule().GetSpec(), err
+}
+
+func testAccUpdateSchedule(client workflowservice.WorkflowServiceClient, scheduleName string, change func(*schedulev1.Schedule)) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	describeResp, err := client.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+	if err != nil {
+		return err
+	}
+	schedule := describeResp.GetSchedule()
+	change(schedule)
+	_, err = client.UpdateSchedule(ctx, &workflowservice.UpdateScheduleRequest{Namespace: "default", ScheduleId: scheduleName, Schedule: schedule})
+	return err
+}
+
 func TestAccScheduleResource_ImportedScheduleSettles(t *testing.T) {
 	scheduleName := "provider-test-import-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
 	config := providerConfig + fmt.Sprintf(`
 resource "temporal_schedule" "test" {
   namespace   = "default"
@@ -612,8 +619,9 @@ resource "temporal_schedule" "test" {
 		Steps: []resource.TestStep{
 			{
 				PreConfig: func() {
-					client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
-					_, err := client.CreateSchedule(context.Background(), &workflowservice.CreateScheduleRequest{
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					_, err := client.CreateSchedule(ctx, &workflowservice.CreateScheduleRequest{
 						Namespace:  "default",
 						ScheduleId: scheduleName,
 						RequestId:  scheduleName,

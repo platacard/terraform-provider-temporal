@@ -23,6 +23,32 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+func testAccCreateSchedule(t *testing.T, request *workflowservice.CreateScheduleRequest) {
+	t.Helper()
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+
+	requestID, err := uuid.GenerateUUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.RequestId = requestID
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := client.CreateSchedule(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := client.DeleteSchedule(ctx, &workflowservice.DeleteScheduleRequest{Namespace: request.GetNamespace(), ScheduleId: request.GetScheduleId()})
+		if err != nil {
+			t.Logf("could not delete schedule %s: %s", request.GetScheduleId(), err)
+		}
+	})
+}
+
 func testAccScheduleDataSourceListSize(attribute string, size int) statecheck.StateCheck {
 	return statecheck.ExpectKnownValue(
 		"data.temporal_schedule.test",
@@ -125,24 +151,16 @@ func TestAccScheduleDataSource_CreatedOutsideTerraform(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test")
 	}
-	ctx := context.Background()
-	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
-
 	scheduleName := "provider-test-ds-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
-	requestID, err := uuid.GenerateUUID()
-	if err != nil {
-		t.Fatal(err)
-	}
 	jsonPayload := func(data string) *commonv1.Payload {
 		return &commonv1.Payload{
 			Metadata: map[string][]byte{"encoding": []byte("json/plain")},
 			Data:     []byte(data),
 		}
 	}
-	_, err = client.CreateSchedule(ctx, &workflowservice.CreateScheduleRequest{
+	testAccCreateSchedule(t, &workflowservice.CreateScheduleRequest{
 		Namespace:  "default",
 		ScheduleId: scheduleName,
-		RequestId:  requestID,
 		Memo: &commonv1.Memo{Fields: map[string]*commonv1.Payload{
 			"text":   jsonPayload(`"plain"`),
 			"number": jsonPayload(`42`),
@@ -166,12 +184,6 @@ func TestAccScheduleDataSource_CreatedOutsideTerraform(t *testing.T) {
 			}},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_, _ = client.DeleteSchedule(ctx, &workflowservice.DeleteScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
-	}()
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -227,18 +239,10 @@ func TestAccScheduleDataSource_CronOnly(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test")
 	}
-	ctx := context.Background()
-	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
-
 	scheduleName := "provider-test-ds-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
-	requestID, err := uuid.GenerateUUID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.CreateSchedule(ctx, &workflowservice.CreateScheduleRequest{
+	testAccCreateSchedule(t, &workflowservice.CreateScheduleRequest{
 		Namespace:  "default",
 		ScheduleId: scheduleName,
-		RequestId:  requestID,
 		Schedule: &schedulev1.Schedule{
 			Spec: &schedulev1.ScheduleSpec{CronString: []string{"0 12 * * *"}},
 			Action: &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{
@@ -254,12 +258,6 @@ func TestAccScheduleDataSource_CronOnly(t *testing.T) {
 			}},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_, _ = client.DeleteSchedule(ctx, &workflowservice.DeleteScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
-	}()
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,

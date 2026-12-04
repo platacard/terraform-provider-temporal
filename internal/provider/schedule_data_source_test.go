@@ -19,8 +19,6 @@ import (
 	taskqueuev1 "go.temporal.io/api/taskqueue/v1"
 	workflowv1 "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -127,17 +125,8 @@ func TestAccScheduleDataSource_CreatedOutsideTerraform(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test")
 	}
-	conn, err := grpc.NewClient("127.0.0.1:7233", grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := conn.Close(); err != nil {
-			t.Errorf("failed to close Temporal connection: %v", err)
-		}
-	}()
 	ctx := context.Background()
-	client := workflowservice.NewWorkflowServiceClient(conn)
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
 
 	scheduleName := "provider-test-ds-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
 	requestID, err := uuid.GenerateUUID()
@@ -238,17 +227,8 @@ func TestAccScheduleDataSource_CronOnly(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test")
 	}
-	conn, err := grpc.NewClient("127.0.0.1:7233", grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := conn.Close(); err != nil {
-			t.Errorf("failed to close Temporal connection: %v", err)
-		}
-	}()
 	ctx := context.Background()
-	client := workflowservice.NewWorkflowServiceClient(conn)
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
 
 	scheduleName := "provider-test-ds-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
 	requestID, err := uuid.GenerateUUID()

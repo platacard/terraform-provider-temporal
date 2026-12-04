@@ -13,7 +13,7 @@ func TestAccNexusEndpointDataSource_WorkerTarget(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckNexusEndpointDestroy,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
 		Steps: []resource.TestStep{
 			{
 				Config: testAccNexusEndpointWorkerConfig(name, `description = "read me"`, "queue") + `
@@ -41,7 +41,7 @@ func TestAccNexusEndpointDataSource_ExternalTarget(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckNexusEndpointDestroy,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
 		Steps: []resource.TestStep{
 			{
 				Config: testAccNexusEndpointExternalConfig(name, "", "https://example.com/nexus") + `

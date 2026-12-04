@@ -45,9 +45,10 @@ func (d *ScheduleDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 				Required:            true,
 			},
 			"memo": schema.MapAttribute{
-				MarkdownDescription: "Non-indexed key-value pairs for metadata. Values that are not JSON strings are returned as their JSON text, binary values are base64-encoded",
-				ElementType:         types.StringType,
-				Computed:            true,
+				MarkdownDescription: "Non-indexed key-value pairs for metadata. A JSON string is returned as its content, any other JSON value, including `null`, as its JSON text. " +
+					"The type of the value is therefore not kept: the string `\"42\"` and the number `42` both read as `42`. Binary values are base64-encoded",
+				ElementType: types.StringType,
+				Computed:    true,
 			},
 			"spec": schema.SingleNestedAttribute{
 				MarkdownDescription: "Schedule specification",
@@ -305,18 +306,20 @@ func scheduleMemoToMap(ctx context.Context, memo *commonv1.Memo) (types.Map, dia
 
 	values := make(map[string]string, len(memo.GetFields()))
 	for key, payload := range memo.GetFields() {
-		var value string
-		if err := json.Unmarshal(payload.GetData(), &value); err != nil {
-			text, binary := payloadText(payload)
-			if binary {
-				diags.AddWarning(
-					"Binary Schedule Memo Value",
-					fmt.Sprintf("Memo value %q is not text (it may be encrypted by a payload codec) and is returned base64-encoded.", key),
-				)
-			}
-			value = text
+		var decoded *string
+		if err := json.Unmarshal(payload.GetData(), &decoded); err == nil && decoded != nil {
+			values[key] = *decoded
+			continue
 		}
-		values[key] = value
+
+		text, binary := payloadText(payload)
+		if binary {
+			diags.AddWarning(
+				"Binary Schedule Memo Value",
+				fmt.Sprintf("Memo value %q is not text (it may be encrypted by a payload codec) and is returned base64-encoded.", key),
+			)
+		}
+		values[key] = text
 	}
 
 	result, mapDiags := types.MapValueFrom(ctx, types.StringType, values)

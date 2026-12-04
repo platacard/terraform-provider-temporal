@@ -287,11 +287,18 @@ func (r *NamespaceResource) Read(ctx context.Context, req resource.ReadRequest, 
 		errCode := status.Code(err)
 		if errCode == codes.NotFound {
 			tflog.Warn(ctx, "Namespace not found", map[string]interface{}{"err": err, "namespace": namespace})
+			resp.State.RemoveResource(ctx)
 			return
 		} else {
 			resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read Namespace info, got error: %s", err))
 			return
 		}
+	}
+
+	if ns.GetNamespaceInfo().GetState() == enums.NAMESPACE_STATE_DELETED {
+		tflog.Warn(ctx, "Namespace is being deleted", map[string]interface{}{"namespace": namespace})
+		resp.State.RemoveResource(ctx)
+		return
 	}
 
 	tflog.Trace(ctx, "read a Temporal Namespace resource")
@@ -454,17 +461,18 @@ func (r *NamespaceResource) Delete(ctx context.Context, req resource.DeleteReque
 		return
 	}
 
-	_, err := client.DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{
+	_, err := workflowservice.NewWorkflowServiceClient(r.client).DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{
 		Namespace: data.Name.ValueString(),
 	})
-	if err != nil {
-		switch err.(type) {
-		case *serviceerror.NamespaceNotFound:
-			resp.Diagnostics.AddError("Request error", "Namespace not found: "+err.Error())
-			return
-		default:
-			resp.Diagnostics.AddError("Request error", "Unable to delete namespace: "+err.Error())
-		}
+	if status.Code(err) == codes.NotFound {
+		return
+	}
+
+	_, err = client.DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{
+		Namespace: data.Name.ValueString(),
+	})
+	if err != nil && status.Code(err) != codes.NotFound {
+		resp.Diagnostics.AddError("Request error", "Unable to delete namespace: "+err.Error())
 	}
 }
 

@@ -34,6 +34,8 @@ import (
 	taskqueuev1 "go.temporal.io/api/taskqueue/v1"
 	workflowv1 "go.temporal.io/api/workflow/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -515,6 +517,10 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 
 	describeResp, err := client.DescribeSchedule(ctx, describeReq)
 	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			resp.State.RemoveResource(ctx)
+			return
+		}
 		resp.Diagnostics.AddError(
 			"Error Reading Schedule",
 			fmt.Sprintf("Could not read schedule %s: %s", data.ScheduleID.ValueString(), err.Error()),
@@ -655,7 +661,7 @@ func (r *ScheduleResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 
 	_, err := client.DeleteSchedule(ctx, deleteReq)
-	if err != nil {
+	if err != nil && status.Code(err) != codes.NotFound {
 		resp.Diagnostics.AddError(
 			"Error Deleting Schedule",
 			fmt.Sprintf("Could not delete schedule %s: %s", data.ScheduleID.ValueString(), err.Error()),

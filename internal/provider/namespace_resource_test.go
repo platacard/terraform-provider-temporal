@@ -397,3 +397,96 @@ resource "temporal_namespace" "defaulting" {
 		})
 	}
 }
+
+func TestAccNamespaceResource_DeletedOutsideTerraform(t *testing.T) {
+	nsName := acctest.RandomWithPrefix("tf-acc-test")
+	conn := testAccTemporalConn(t)
+	config := providerConfig + `
+resource "temporal_namespace" "test" {
+  name        = "` + nsName + `"
+  owner_email = "test@example.org"
+}
+`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				PreConfig: func() {
+					if err := testAccDeleteNamespace(context.Background(), conn, nsName); err != nil {
+						t.Fatal(err)
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              testAccCheckRemovedFromState("temporal_namespace.test"),
+			},
+			{
+				Config: config,
+				Check: func(*terraform.State) error {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					_, err := workflowservice.NewWorkflowServiceClient(conn).DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: nsName})
+					if err != nil {
+						return fmt.Errorf("the namespace was not created again: %w", err)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+func TestAccNamespaceResource_DestroyAlreadyDeleted(t *testing.T) {
+	nsName := acctest.RandomWithPrefix("tf-acc-test")
+	conn := testAccTemporalConn(t)
+	config := providerConfig + `
+resource "temporal_namespace" "test" {
+  name        = "` + nsName + `"
+  owner_email = "test@example.org"
+}
+`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				Config:  config,
+				Destroy: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{testAccBeforeApply(func(ctx context.Context) error {
+						return testAccDeleteNamespace(ctx, conn, nsName)
+					})},
+				},
+			},
+		},
+	})
+}
+
+type testAccBeforeApply func(ctx context.Context) error
+
+func (f testAccBeforeApply) CheckPlan(ctx context.Context, _ plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	resp.Error = f(ctx)
+}
+
+func testAccDeleteNamespace(ctx context.Context, conn *grpc.ClientConn, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := operatorservice.NewOperatorServiceClient(conn).DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{Namespace: name})
+	return err
+}
+
+func testAccCheckRemovedFromState(name string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		if _, ok := s.RootModule().Resources[name]; ok {
+			return fmt.Errorf("%s is still in state although it no longer exists", name)
+		}
+		return nil
+	}
+}

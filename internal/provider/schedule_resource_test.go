@@ -568,6 +568,78 @@ resource "temporal_schedule" "test" {
 	})
 }
 
+func TestAccScheduleResource_RevertedOutsideTerraform(t *testing.T) {
+	scheduleName := acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+	config := func(every string) string {
+		return providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+
+  spec = {
+    intervals = [{ every = "%s" }]
+  }
+
+  state = {}
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-reverted"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+}
+`, scheduleName, every)
+	}
+	every := func(interval time.Duration) func(*schedulev1.Schedule) {
+		return func(schedule *schedulev1.Schedule) {
+			schedule.Spec.Interval = []*schedulev1.IntervalSpec{{Interval: durationpb.New(interval)}}
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config("1h"),
+			},
+			{
+				PreConfig: func() {
+					if err := testAccUpdateSchedule(client, scheduleName, every(2*time.Hour)); err != nil {
+						t.Fatal(err)
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              resource.TestCheckResourceAttr("temporal_schedule.test", "spec.intervals.0.every", "2h"),
+			},
+			{
+				PreConfig: func() {
+					if err := testAccUpdateSchedule(client, scheduleName, every(time.Hour)); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config: config("2h"),
+				Check: func(*terraform.State) error {
+					spec, err := testAccScheduleSpec(client, scheduleName)
+					if err != nil {
+						return err
+					}
+					intervals := spec.GetInterval()
+					if len(intervals) != 1 || intervals[0].GetInterval().AsDuration() != 2*time.Hour {
+						return fmt.Errorf("the configured interval was not applied on the server: %v", intervals)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
 func testAccScheduleSpec(client workflowservice.WorkflowServiceClient, scheduleName string) (*schedulev1.ScheduleSpec, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

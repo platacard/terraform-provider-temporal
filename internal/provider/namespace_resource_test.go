@@ -397,3 +397,43 @@ resource "temporal_namespace" "defaulting" {
 		})
 	}
 }
+
+func TestAccNamespaceResource_DeletedOutsideTerraform(t *testing.T) {
+	nsName := acctest.RandomWithPrefix("tf-acc-test")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + `
+resource "temporal_namespace" "test" {
+  name        = "` + nsName + `"
+  owner_email = "test@example.org"
+}
+`,
+			},
+			{
+				PreConfig: func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					_, err := operatorservice.NewOperatorServiceClient(testAccTemporalConn(t)).DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{Namespace: nsName})
+					if err != nil {
+						t.Fatal(err)
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              testAccCheckRemovedFromState("temporal_namespace.test"),
+			},
+		},
+	})
+}
+
+func testAccCheckRemovedFromState(name string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		if _, ok := s.RootModule().Resources[name]; ok {
+			return fmt.Errorf("%s is still in state although it no longer exists", name)
+		}
+		return nil
+	}
+}

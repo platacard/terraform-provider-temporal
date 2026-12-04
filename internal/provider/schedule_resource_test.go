@@ -735,3 +735,61 @@ resource "temporal_schedule" "test" {
 		},
 	})
 }
+
+func TestAccScheduleResource_DeletedOutsideTerraform(t *testing.T) {
+	scheduleName := acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	config := providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+
+  spec = {
+    intervals = [{ every = "1h" }]
+  }
+
+  state = {}
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-deleted"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+}
+`, scheduleName)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				PreConfig: func() {
+					client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+					_, err := client.DeleteSchedule(context.Background(), &workflowservice.DeleteScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+					if err != nil {
+						t.Fatal(err)
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              testAccCheckRemovedFromState("temporal_schedule.test"),
+			},
+			{
+				Config: config,
+				Check: func(*terraform.State) error {
+					client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+					_, err := client.DescribeSchedule(context.Background(), &workflowservice.DescribeScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+					if err != nil {
+						return fmt.Errorf("the schedule was not created again: %w", err)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}

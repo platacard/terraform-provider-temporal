@@ -2,11 +2,13 @@ package provider
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	commonv1 "go.temporal.io/api/common/v1"
 	schedulev1 "go.temporal.io/api/schedule/v1"
+	workflowv1 "go.temporal.io/api/workflow/v1"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -95,5 +97,27 @@ func TestScheduleDataSourceSpec_EmptyLists(t *testing.T) {
 	}
 	if len(intervalOnly.Intervals) != 1 {
 		t.Errorf("interval-only spec: expected one interval, got %#v", intervalOnly.Intervals)
+	}
+}
+
+func TestConvertScheduleAction_SeveralArgumentsWarning(t *testing.T) {
+	action := &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{
+		StartWorkflow: &workflowv1.NewWorkflowExecutionInfo{
+			WorkflowId: "wf",
+			Input: &commonv1.Payloads{Payloads: []*commonv1.Payload{
+				{Data: []byte(`"acct-1"`)},
+				{Data: []byte(`42`)},
+			}},
+		},
+	}}
+
+	for _, readOnly := range []bool{false, true} {
+		_, diags := convertScheduleAction(action, readOnly)
+		if len(diags) != 1 {
+			t.Fatalf("read-only %t: got %d diagnostics, want one warning: %v", readOnly, len(diags), diags)
+		}
+		if mentionsUpdate := strings.Contains(diags[0].Detail(), "Updating the schedule"); mentionsUpdate == readOnly {
+			t.Errorf("read-only %t: unexpected warning text: %s", readOnly, diags[0].Detail())
+		}
 	}
 }

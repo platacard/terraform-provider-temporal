@@ -528,7 +528,7 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 		}
 
 		if describeResp.Schedule.Action != nil {
-			data.Action, diags = convertScheduleAction(describeResp.Schedule.Action)
+			data.Action, diags = convertScheduleAction(describeResp.Schedule.Action, false)
 			resp.Diagnostics.Append(diags...)
 		}
 
@@ -896,7 +896,7 @@ func ConvertFromTemporalSchedule(scheduleID string, namespace string, schedule *
 	}
 
 	if schedule.Action != nil {
-		model.Action, _ = convertScheduleAction(schedule.Action)
+		model.Action, _ = convertScheduleAction(schedule.Action, false)
 	}
 
 	return model, nil
@@ -970,7 +970,7 @@ func convertScheduleSpec(spec *schedulev1.ScheduleSpec) *ScheduleSpecModel {
 }
 
 // convertScheduleAction converts Temporal ScheduleAction to Terraform model.
-func convertScheduleAction(action *schedulev1.ScheduleAction) (*ScheduleActionModel, diag.Diagnostics) {
+func convertScheduleAction(action *schedulev1.ScheduleAction, readOnly bool) (*ScheduleActionModel, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
 	if action == nil {
@@ -1001,10 +1001,13 @@ func convertScheduleAction(action *schedulev1.ScheduleAction) (*ScheduleActionMo
 				)
 			}
 			if len(payloads) > 1 {
-				diags.AddWarning(
-					"Multiple Workflow Arguments",
-					fmt.Sprintf("The schedule starts workflow %s with %d arguments. action.workflow.input holds only the first one. Updating the schedule with this provider replaces all arguments with that single input.", workflowAction.WorkflowId, len(payloads)),
-				)
+				detail := fmt.Sprintf("The schedule starts workflow %s with %d arguments. action.workflow.input holds only the first one", workflowAction.WorkflowId, len(payloads))
+				if readOnly {
+					detail += ", the others are left out."
+				} else {
+					detail += ". Updating the schedule with this provider replaces all arguments with that single input."
+				}
+				diags.AddWarning("Multiple Workflow Arguments", detail)
 			}
 		}
 

@@ -261,7 +261,7 @@ func (d *ScheduleDataSource) Read(ctx context.Context, req datasource.ReadReques
 	}
 
 	schedule := describeResp.GetSchedule()
-	action, diags := convertScheduleAction(schedule.GetAction())
+	action, diags := convertScheduleAction(schedule.GetAction(), true)
 	resp.Diagnostics.Append(diags...)
 
 	data.Memo = memo

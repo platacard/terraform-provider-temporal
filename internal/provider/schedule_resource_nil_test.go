@@ -83,7 +83,7 @@ func TestConvertScheduleAction_NilTaskQueue(t *testing.T) {
 		StartWorkflow: &workflowv1.NewWorkflowExecutionInfo{WorkflowId: "wf"},
 	}}
 
-	model, diags := convertScheduleAction(action)
+	model, diags := convertScheduleAction(action, false)
 	if len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %v", diags)
 	}
@@ -121,7 +121,7 @@ func TestConvertScheduleAction_Input(t *testing.T) {
 		{"several arguments, the first one binary", newAction(&commonv1.Payload{Data: []byte{0xff, 0xfe}}, &commonv1.Payload{Data: []byte(`42`)}), "//4=", 2},
 	}
 	for _, c := range cases {
-		model, diags := convertScheduleAction(c.action)
+		model, diags := convertScheduleAction(c.action, false)
 		if diags.HasError() {
 			t.Errorf("%s: unexpected error: %v", c.name, diags)
 		}
@@ -133,7 +133,7 @@ func TestConvertScheduleAction_Input(t *testing.T) {
 		}
 	}
 
-	model, diags := convertScheduleAction(newAction())
+	model, diags := convertScheduleAction(newAction(), false)
 	if len(diags) != 0 || !model.Workflow.Input.IsNull() {
 		t.Errorf("no arguments: got input %s with diagnostics %v, want null", model.Workflow.Input, diags)
 	}

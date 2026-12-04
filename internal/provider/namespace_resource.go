@@ -295,6 +295,12 @@ func (r *NamespaceResource) Read(ctx context.Context, req resource.ReadRequest, 
 		}
 	}
 
+	if ns.GetNamespaceInfo().GetState() == enums.NAMESPACE_STATE_DELETED {
+		tflog.Warn(ctx, "Namespace is being deleted", map[string]interface{}{"namespace": namespace})
+		resp.State.RemoveResource(ctx)
+		return
+	}
+
 	tflog.Trace(ctx, "read a Temporal Namespace resource")
 
 	data := state

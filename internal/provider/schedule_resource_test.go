@@ -738,6 +738,7 @@ resource "temporal_schedule" "test" {
 
 func TestAccScheduleResource_DeletedOutsideTerraform(t *testing.T) {
 	scheduleName := acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
 	config := providerConfig + fmt.Sprintf(`
 resource "temporal_schedule" "test" {
   namespace   = "default"
@@ -769,9 +770,7 @@ resource "temporal_schedule" "test" {
 			},
 			{
 				PreConfig: func() {
-					client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
-					_, err := client.DeleteSchedule(context.Background(), &workflowservice.DeleteScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
-					if err != nil {
+					if err := testAccDeleteSchedule(context.Background(), client, scheduleName); err != nil {
 						t.Fatal(err)
 					}
 				},
@@ -782,8 +781,9 @@ resource "temporal_schedule" "test" {
 			{
 				Config: config,
 				Check: func(*terraform.State) error {
-					client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
-					_, err := client.DescribeSchedule(context.Background(), &workflowservice.DescribeScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					_, err := client.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
 					if err != nil {
 						return fmt.Errorf("the schedule was not created again: %w", err)
 					}
@@ -792,4 +792,11 @@ resource "temporal_schedule" "test" {
 			},
 		},
 	})
+}
+
+func testAccDeleteSchedule(ctx context.Context, client workflowservice.WorkflowServiceClient, scheduleName string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := client.DeleteSchedule(ctx, &workflowservice.DeleteScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+	return err
 }

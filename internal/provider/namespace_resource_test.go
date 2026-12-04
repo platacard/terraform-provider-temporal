@@ -400,24 +400,23 @@ resource "temporal_namespace" "defaulting" {
 
 func TestAccNamespaceResource_DeletedOutsideTerraform(t *testing.T) {
 	nsName := acctest.RandomWithPrefix("tf-acc-test")
+	conn := testAccTemporalConn(t)
+	config := providerConfig + `
+resource "temporal_namespace" "test" {
+  name        = "` + nsName + `"
+  owner_email = "test@example.org"
+}
+`
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: providerConfig + `
-resource "temporal_namespace" "test" {
-  name        = "` + nsName + `"
-  owner_email = "test@example.org"
-}
-`,
+				Config: config,
 			},
 			{
 				PreConfig: func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					defer cancel()
-					_, err := operatorservice.NewOperatorServiceClient(testAccTemporalConn(t)).DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{Namespace: nsName})
-					if err != nil {
+					if err := testAccDeleteNamespace(context.Background(), conn, nsName); err != nil {
 						t.Fatal(err)
 					}
 				},
@@ -425,8 +424,27 @@ resource "temporal_namespace" "test" {
 				ExpectNonEmptyPlan: true,
 				Check:              testAccCheckRemovedFromState("temporal_namespace.test"),
 			},
+			{
+				Config: config,
+				Check: func(*terraform.State) error {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					_, err := workflowservice.NewWorkflowServiceClient(conn).DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: nsName})
+					if err != nil {
+						return fmt.Errorf("the namespace was not created again: %w", err)
+					}
+					return nil
+				},
+			},
 		},
 	})
+}
+
+func testAccDeleteNamespace(ctx context.Context, conn *grpc.ClientConn, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err := operatorservice.NewOperatorServiceClient(conn).DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{Namespace: name})
+	return err
 }
 
 func testAccCheckRemovedFromState(name string) resource.TestCheckFunc {

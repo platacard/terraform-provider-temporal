@@ -455,17 +455,18 @@ func (r *NamespaceResource) Delete(ctx context.Context, req resource.DeleteReque
 		return
 	}
 
-	_, err := client.DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{
+	_, err := workflowservice.NewWorkflowServiceClient(r.client).DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{
 		Namespace: data.Name.ValueString(),
 	})
-	if err != nil {
-		switch err.(type) {
-		case *serviceerror.NamespaceNotFound:
-			resp.Diagnostics.AddError("Request error", "Namespace not found: "+err.Error())
-			return
-		default:
-			resp.Diagnostics.AddError("Request error", "Unable to delete namespace: "+err.Error())
-		}
+	if status.Code(err) == codes.NotFound {
+		return
+	}
+
+	_, err = client.DeleteNamespace(ctx, &operatorservice.DeleteNamespaceRequest{
+		Namespace: data.Name.ValueString(),
+	})
+	if err != nil && status.Code(err) != codes.NotFound {
+		resp.Diagnostics.AddError("Request error", "Unable to delete namespace: "+err.Error())
 	}
 }
 

@@ -661,7 +661,7 @@ func (r *ScheduleResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 
 	_, err := client.DeleteSchedule(ctx, deleteReq)
-	if err != nil {
+	if err != nil && status.Code(err) != codes.NotFound {
 		resp.Diagnostics.AddError(
 			"Error Deleting Schedule",
 			fmt.Sprintf("Could not delete schedule %s: %s", data.ScheduleID.ValueString(), err.Error()),

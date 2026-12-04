@@ -440,6 +440,41 @@ resource "temporal_namespace" "test" {
 	})
 }
 
+func TestAccNamespaceResource_DestroyAlreadyDeleted(t *testing.T) {
+	nsName := acctest.RandomWithPrefix("tf-acc-test")
+	conn := testAccTemporalConn(t)
+	config := providerConfig + `
+resource "temporal_namespace" "test" {
+  name        = "` + nsName + `"
+  owner_email = "test@example.org"
+}
+`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				Config:  config,
+				Destroy: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{testAccBeforeApply(func(ctx context.Context) error {
+						return testAccDeleteNamespace(ctx, conn, nsName)
+					})},
+				},
+			},
+		},
+	})
+}
+
+type testAccBeforeApply func(ctx context.Context) error
+
+func (f testAccBeforeApply) CheckPlan(ctx context.Context, _ plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	resp.Error = f(ctx)
+}
+
 func testAccDeleteNamespace(ctx context.Context, conn *grpc.ClientConn, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

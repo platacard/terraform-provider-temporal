@@ -1,14 +1,19 @@
 package provider
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	commonv1 "go.temporal.io/api/common/v1"
 	schedulev1 "go.temporal.io/api/schedule/v1"
 	taskqueuev1 "go.temporal.io/api/taskqueue/v1"
 	workflowv1 "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
@@ -296,4 +301,35 @@ func TestKeepScheduleSpecSpelling(t *testing.T) {
 
 	keepScheduleSpecSpelling(nil, current(), true)
 	keepScheduleSpecSpelling(prior(), nil, true)
+}
+
+type failingScheduleClient struct {
+	workflowservice.WorkflowServiceClient
+}
+
+func (failingScheduleClient) DescribeSchedule(context.Context, *workflowservice.DescribeScheduleRequest, ...grpc.CallOption) (*workflowservice.DescribeScheduleResponse, error) {
+	return nil, errors.New("unavailable")
+}
+
+type fakeSchedulePrivateState map[string][]byte
+
+func (p fakeSchedulePrivateState) SetKey(_ context.Context, key string, value []byte) diag.Diagnostics {
+	if len(value) == 0 {
+		delete(p, key)
+		return nil
+	}
+	p[key] = value
+	return nil
+}
+
+func TestRememberCompiledScheduleSpec_ReadBackFails(t *testing.T) {
+	private := fakeSchedulePrivateState{schedulePrivateCompiledSpec: []byte(`{"cronString":["15 8 * * *"]}`)}
+
+	diags := rememberCompiledScheduleSpec(context.Background(), failingScheduleClient{}, &ScheduleResourceModel{}, private)
+	if diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	if stored, ok := private[schedulePrivateCompiledSpec]; ok {
+		t.Fatalf("the record of the previous spec was kept: %s", stored)
+	}
 }

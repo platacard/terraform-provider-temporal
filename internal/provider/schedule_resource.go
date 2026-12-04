@@ -534,7 +534,11 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 
 			compiled, privateDiags := req.Private.GetKey(ctx, schedulePrivateCompiledSpec)
 			resp.Diagnostics.Append(privateDiags...)
-			keepScheduleSpecSpelling(priorSpec, data.Spec, sameCompiledScheduleSpec(compiled, describeResp.Schedule.Spec))
+			sameCompiled := sameCompiledScheduleSpec(compiled, describeResp.Schedule.Spec)
+			if !sameCompiled {
+				resp.Diagnostics.Append(resp.Private.SetKey(ctx, schedulePrivateCompiledSpec, nil)...)
+			}
+			keepScheduleSpecSpelling(priorSpec, data.Spec, sameCompiled)
 		}
 
 		if describeResp.Schedule.Action != nil {
@@ -725,13 +729,13 @@ func rememberCompiledScheduleSpec(ctx context.Context, client workflowservice.Wo
 	})
 	if err != nil {
 		tflog.Warn(ctx, fmt.Sprintf("Could not read back schedule %s: %s", data.ScheduleID.ValueString(), err.Error()))
-		return nil
+		return private.SetKey(ctx, schedulePrivateCompiledSpec, nil)
 	}
 
 	encoded, err := protojson.Marshal(compiledScheduleSpec(describeResp.GetSchedule().GetSpec()))
 	if err != nil {
 		tflog.Warn(ctx, fmt.Sprintf("Could not encode the spec of schedule %s: %s", data.ScheduleID.ValueString(), err.Error()))
-		return nil
+		return private.SetKey(ctx, schedulePrivateCompiledSpec, nil)
 	}
 
 	return private.SetKey(ctx, schedulePrivateCompiledSpec, encoded)

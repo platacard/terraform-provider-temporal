@@ -34,6 +34,8 @@ import (
 	taskqueuev1 "go.temporal.io/api/taskqueue/v1"
 	workflowv1 "go.temporal.io/api/workflow/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -41,6 +43,8 @@ import (
 const (
 	// defaultCatchupWindow default time window for catching up on missed schedules.
 	defaultCatchupWindow = "5m"
+
+	schedulePrivateCompiledSpec = "compiled_spec"
 )
 
 var (
@@ -207,7 +211,7 @@ func (r *ScheduleResource) Schema(ctx context.Context, req resource.SchemaReques
 									Default:             stringdefault.StaticString("*"),
 								},
 								"month": schema.StringAttribute{
-									MarkdownDescription: "Month specification in numeric format (e.g., '1', '1,2,9', '1-12')",
+									MarkdownDescription: "Month specification, as numbers or names (e.g., '1', '1,2,9', '1-12', 'JAN,MAR')",
 									Optional:            true,
 									Computed:            true,
 									Default:             stringdefault.StaticString("*"),
@@ -219,7 +223,7 @@ func (r *ScheduleResource) Schema(ctx context.Context, req resource.SchemaReques
 									Default:             stringdefault.StaticString("*"),
 								},
 								"day_of_week": schema.StringAttribute{
-									MarkdownDescription: "Day of week specification in numeric format (e.g., '1', '1-6', '1,3,5')",
+									MarkdownDescription: "Day of week specification, as numbers or names (e.g., '1', '1-6', '1,3,5', 'MON-FRI')",
 									Optional:            true,
 									Computed:            true,
 									Default:             stringdefault.StaticString("0-6"),
@@ -481,6 +485,7 @@ func (r *ScheduleResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
+	resp.Diagnostics.Append(rememberCompiledScheduleSpec(ctx, client, &data, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -501,6 +506,7 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 	}
 
 	client := workflowservice.NewWorkflowServiceClient(r.client)
+	priorSpec, priorAction, priorPolicy := data.Spec, data.Action, data.Policy
 
 	describeReq := &workflowservice.DescribeScheduleRequest{
 		Namespace:  data.Namespace.ValueString(),
@@ -525,11 +531,16 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 	if describeResp.Schedule != nil {
 		if describeResp.Schedule.Spec != nil {
 			data.Spec = convertScheduleSpec(describeResp.Schedule.Spec)
+
+			compiled, privateDiags := req.Private.GetKey(ctx, schedulePrivateCompiledSpec)
+			resp.Diagnostics.Append(privateDiags...)
+			keepScheduleSpecSpelling(priorSpec, data.Spec, sameCompiledScheduleSpec(compiled, describeResp.Schedule.Spec))
 		}
 
 		if describeResp.Schedule.Action != nil {
 			data.Action, diags = convertScheduleAction(describeResp.Schedule.Action)
 			resp.Diagnostics.Append(diags...)
+			keepScheduleActionSpelling(priorAction, data.Action)
 		}
 
 		data.State = &ScheduleStateModel{
@@ -544,6 +555,9 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 				Overlap:        types.StringValue(describeResp.Schedule.Policies.OverlapPolicy.String()),
 				CatchupWindow:  types.StringValue(formatDurationCanonical(describeResp.Schedule.Policies.CatchupWindow)),
 				PauseOnFailure: types.BoolValue(describeResp.Schedule.Policies.GetPauseOnFailure()),
+			}
+			if priorPolicy != nil {
+				data.Policy.CatchupWindow = keepDurationSpelling(priorPolicy.CatchupWindow, data.Policy.CatchupWindow)
 			}
 		}
 	}
@@ -613,6 +627,7 @@ func (r *ScheduleResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
+	resp.Diagnostics.Append(rememberCompiledScheduleSpec(ctx, client, &data, resp.Private)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 
 	tflog.Info(ctx, fmt.Sprintf("Updated schedule: %s in namespace: %s",
@@ -688,6 +703,120 @@ func (r *ScheduleResource) ImportState(ctx context.Context, req resource.ImportS
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("namespace"), namespace)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("schedule_id"), schedule)...)
+}
+
+type schedulePrivateState interface {
+	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
+}
+
+func compiledScheduleSpec(spec *schedulev1.ScheduleSpec) *schedulev1.ScheduleSpec {
+	return &schedulev1.ScheduleSpec{
+		StructuredCalendar: spec.GetStructuredCalendar(),
+		CronString:         spec.GetCronString(),
+		Calendar:           spec.GetCalendar(),
+		Interval:           spec.GetInterval(),
+	}
+}
+
+func rememberCompiledScheduleSpec(ctx context.Context, client workflowservice.WorkflowServiceClient, data *ScheduleResourceModel, private schedulePrivateState) diag.Diagnostics {
+	describeResp, err := client.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
+		Namespace:  data.Namespace.ValueString(),
+		ScheduleId: data.ScheduleID.ValueString(),
+	})
+	if err != nil {
+		tflog.Warn(ctx, fmt.Sprintf("Could not read back schedule %s: %s", data.ScheduleID.ValueString(), err.Error()))
+		return nil
+	}
+
+	encoded, err := protojson.Marshal(compiledScheduleSpec(describeResp.GetSchedule().GetSpec()))
+	if err != nil {
+		tflog.Warn(ctx, fmt.Sprintf("Could not encode the spec of schedule %s: %s", data.ScheduleID.ValueString(), err.Error()))
+		return nil
+	}
+
+	return private.SetKey(ctx, schedulePrivateCompiledSpec, encoded)
+}
+
+func sameCompiledScheduleSpec(stored []byte, current *schedulev1.ScheduleSpec) bool {
+	if len(stored) == 0 {
+		return false
+	}
+
+	var spec schedulev1.ScheduleSpec
+	if err := protojson.Unmarshal(stored, &spec); err != nil {
+		return false
+	}
+
+	return proto.Equal(&spec, compiledScheduleSpec(current))
+}
+
+func keepScheduleSpecSpelling(prior, current *ScheduleSpecModel, sameCompiled bool) {
+	if prior == nil || current == nil {
+		return
+	}
+
+	current.Jitter = keepDurationSpelling(prior.Jitter, current.Jitter)
+	current.StartTime = keepTimeSpelling(prior.StartTime, current.StartTime)
+	current.EndTime = keepTimeSpelling(prior.EndTime, current.EndTime)
+
+	if sameCompiled {
+		current.Intervals = prior.Intervals
+		current.CalendarItems = prior.CalendarItems
+		current.CronItems = prior.CronItems
+		return
+	}
+
+	if len(prior.Intervals) != len(current.Intervals) {
+		return
+	}
+	for i := range current.Intervals {
+		current.Intervals[i].Every = keepDurationSpelling(prior.Intervals[i].Every, current.Intervals[i].Every)
+		current.Intervals[i].Offset = keepDurationSpelling(prior.Intervals[i].Offset, current.Intervals[i].Offset)
+	}
+}
+
+func keepScheduleActionSpelling(prior, current *ScheduleActionModel) {
+	if prior == nil || current == nil || prior.Workflow == nil || current.Workflow == nil {
+		return
+	}
+
+	current.Workflow.ExecutionTimeout = keepDurationSpelling(prior.Workflow.ExecutionTimeout, current.Workflow.ExecutionTimeout)
+	current.Workflow.RunTimeout = keepDurationSpelling(prior.Workflow.RunTimeout, current.Workflow.RunTimeout)
+	current.Workflow.TaskTimeout = keepDurationSpelling(prior.Workflow.TaskTimeout, current.Workflow.TaskTimeout)
+}
+
+func keepDurationSpelling(prior, current types.String) types.String {
+	if prior.IsNull() || prior.IsUnknown() || current.IsNull() {
+		return current
+	}
+
+	priorDuration, err := time.ParseDuration(prior.ValueString())
+	if err != nil {
+		return current
+	}
+	currentDuration, err := time.ParseDuration(current.ValueString())
+	if err != nil || priorDuration != currentDuration {
+		return current
+	}
+
+	return prior
+}
+
+func keepTimeSpelling(prior, current types.String) types.String {
+	if prior.IsNull() || prior.IsUnknown() || current.IsNull() {
+		return current
+	}
+
+	priorTime, err := time.Parse(time.RFC3339, prior.ValueString())
+	if err != nil {
+		return current
+	}
+	currentTime, err := time.Parse(time.RFC3339, current.ValueString())
+	if err != nil || !priorTime.Equal(currentTime) {
+		return current
+	}
+
+	return prior
 }
 
 // Helper funcs.

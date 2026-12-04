@@ -1,12 +1,21 @@
 package provider_test
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	commonv1 "go.temporal.io/api/common/v1"
+	schedulev1 "go.temporal.io/api/schedule/v1"
+	taskqueuev1 "go.temporal.io/api/taskqueue/v1"
+	workflowv1 "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 func TestAccScheduleResource_Basic(t *testing.T) {
@@ -337,6 +346,310 @@ resource "temporal_schedule" "test" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.jitter", "500ms"),
 					resource.TestCheckResourceAttr("temporal_schedule.test", "action.workflow.task_timeout", "1.5s"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccScheduleResource_EquivalentValues(t *testing.T) {
+	cases := map[string]struct {
+		spec     string
+		policy   string
+		workflow string
+		checks   map[string]string
+	}{
+		"duration spellings": {
+			spec: `
+    intervals = [{
+      every  = "1h30m"
+      offset = "1m30s"
+    }]
+    jitter = "1m30s"`,
+			policy: `catchup_window = "1h30m"`,
+			workflow: `
+      execution_timeout = "1h30m"
+      run_timeout       = "90m"
+      task_timeout      = "1m30s"`,
+			checks: map[string]string{
+				"spec.intervals.0.every":            "1h30m",
+				"spec.intervals.0.offset":           "1m30s",
+				"spec.jitter":                       "1m30s",
+				"policy_config.catchup_window":      "1h30m",
+				"action.workflow.execution_timeout": "1h30m",
+				"action.workflow.run_timeout":       "90m",
+				"action.workflow.task_timeout":      "1m30s",
+			},
+		},
+		"timestamp spellings": {
+			spec: `
+    intervals  = [{ every = "1h" }]
+    start_time = "2030-01-01T02:00:00+02:00"
+    end_time   = "2031-01-01T00:00:00.000Z"`,
+			checks: map[string]string{
+				"spec.start_time": "2030-01-01T02:00:00+02:00",
+				"spec.end_time":   "2031-01-01T00:00:00.000Z",
+			},
+		},
+		"calendar defaults": {
+			spec: `
+    calendar_items = [{
+      hour   = "9"
+      minute = "30"
+    }]`,
+			checks: map[string]string{
+				"spec.calendar_items.#":              "1",
+				"spec.calendar_items.0.year":         "*",
+				"spec.calendar_items.0.month":        "*",
+				"spec.calendar_items.0.day_of_month": "*",
+				"spec.calendar_items.0.day_of_week":  "0-6",
+				"spec.calendar_items.0.hour":         "9",
+				"spec.calendar_items.0.minute":       "30",
+			},
+		},
+		"calendar names": {
+			spec: `
+    calendar_items = [{
+      month       = "JAN,MAR"
+      day_of_week = "MON-FRI"
+      hour        = "9"
+    }]`,
+			checks: map[string]string{
+				"spec.calendar_items.0.month":       "JAN,MAR",
+				"spec.calendar_items.0.day_of_week": "MON-FRI",
+			},
+		},
+		"cron items": {
+			spec: `
+    cron_items = ["15 8 * * MON-FRI"]`,
+			checks: map[string]string{
+				"spec.cron_items.#":     "1",
+				"spec.cron_items.0":     "15 8 * * MON-FRI",
+				"spec.calendar_items.#": "0",
+			},
+		},
+		"cron, calendar and interval together": {
+			spec: `
+    cron_items     = ["15 8 * * *", "@every 2h"]
+    calendar_items = [{ hour = "3" }]
+    intervals      = [{ every = "1h30m" }]`,
+			checks: map[string]string{
+				"spec.cron_items.#":      "2",
+				"spec.cron_items.1":      "@every 2h",
+				"spec.calendar_items.#":  "1",
+				"spec.intervals.#":       "1",
+				"spec.intervals.0.every": "1h30m",
+			},
+		},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			scheduleName := acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+			config := providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+
+  spec = {%s
+  }
+
+  state = {}
+
+  policy_config = {
+    %s
+  }
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-equivalent"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"%s
+    }
+  }
+}
+`, scheduleName, c.spec, c.policy, c.workflow)
+
+			checks := make([]resource.TestCheckFunc, 0, len(c.checks))
+			for attribute, value := range c.checks {
+				checks = append(checks, resource.TestCheckResourceAttr("temporal_schedule.test", attribute, value))
+			}
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config: config,
+					},
+					{
+						RefreshState: true,
+						Check:        resource.ComposeAggregateTestCheckFunc(checks...),
+					},
+				},
+			})
+		})
+	}
+}
+
+func TestAccScheduleResource_ChangedOutsideTerraform(t *testing.T) {
+	scheduleName := acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	config := providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+
+  spec = {
+    cron_items = ["15 8 * * *"]
+    intervals  = [{ every = "1h30m" }]
+  }
+
+  state = {}
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-outside"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+}
+`, scheduleName)
+
+	describe := func() (*workflowservice.DescribeScheduleResponse, workflowservice.WorkflowServiceClient, error) {
+		client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+		describeResp, err := client.DescribeSchedule(context.Background(), &workflowservice.DescribeScheduleRequest{
+			Namespace:  "default",
+			ScheduleId: scheduleName,
+		})
+		return describeResp, client, err
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				PreConfig: func() {
+					describeResp, client, err := describe()
+					if err != nil {
+						t.Fatal(err)
+					}
+					schedule := describeResp.GetSchedule()
+					schedule.Spec = &schedulev1.ScheduleSpec{
+						CronString: []string{"30 9 * * *"},
+						Interval:   []*schedulev1.IntervalSpec{{Interval: durationpb.New(90 * time.Minute)}},
+					}
+					_, err = client.UpdateSchedule(context.Background(), &workflowservice.UpdateScheduleRequest{
+						Namespace:  "default",
+						ScheduleId: scheduleName,
+						Schedule:   schedule,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.calendar_items.#", "1"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.calendar_items.0.hour", "9"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.calendar_items.0.minute", "30"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.intervals.0.every", "1h30m"),
+				),
+			},
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.cron_items.0", "15 8 * * *"),
+					func(*terraform.State) error {
+						describeResp, _, err := describe()
+						if err != nil {
+							return err
+						}
+						calendars := describeResp.GetSchedule().GetSpec().GetStructuredCalendar()
+						if len(calendars) != 1 || calendars[0].GetHour()[0].GetStart() != 8 || calendars[0].GetMinute()[0].GetStart() != 15 {
+							return fmt.Errorf("the schedule was not restored on the server: %v", calendars)
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
+func TestAccScheduleResource_ImportedScheduleSettles(t *testing.T) {
+	scheduleName := "provider-test-import-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	config := providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+
+  spec = {
+    cron_items = ["15 8 * * *"]
+  }
+
+  state = {}
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-imported"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+}
+`, scheduleName)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+					_, err := client.CreateSchedule(context.Background(), &workflowservice.CreateScheduleRequest{
+						Namespace:  "default",
+						ScheduleId: scheduleName,
+						RequestId:  scheduleName,
+						Schedule: &schedulev1.Schedule{
+							Spec: &schedulev1.ScheduleSpec{CronString: []string{"15 8 * * *"}},
+							Action: &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{
+								StartWorkflow: &workflowv1.NewWorkflowExecutionInfo{
+									WorkflowId:   "test-workflow-imported",
+									WorkflowType: &commonv1.WorkflowType{Name: "TestWorkflow"},
+									TaskQueue:    &taskqueuev1.TaskQueue{Name: "test-queue"},
+								},
+							}},
+						},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config:             config,
+				ResourceName:       "temporal_schedule.test",
+				ImportState:        true,
+				ImportStateId:      "default:" + scheduleName,
+				ImportStatePersist: true,
+			},
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.cron_items.0", "15 8 * * *"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "policy_config.catchup_window", "5m"),
+				),
+			},
+			{
+				RefreshState: true,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.cron_items.#", "1"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "spec.calendar_items.#", "0"),
 				),
 			},
 		},

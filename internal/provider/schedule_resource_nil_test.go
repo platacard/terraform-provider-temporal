@@ -4,10 +4,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	commonv1 "go.temporal.io/api/common/v1"
 	schedulev1 "go.temporal.io/api/schedule/v1"
 	taskqueuev1 "go.temporal.io/api/taskqueue/v1"
 	workflowv1 "go.temporal.io/api/workflow/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -137,4 +139,161 @@ func TestConvertScheduleAction_Input(t *testing.T) {
 	if len(diags) != 0 || !model.Workflow.Input.IsNull() {
 		t.Errorf("no arguments: got input %s with diagnostics %v, want null", model.Workflow.Input, diags)
 	}
+}
+
+func TestKeepDurationSpelling(t *testing.T) {
+	cases := []struct {
+		name    string
+		prior   types.String
+		current types.String
+		want    types.String
+	}{
+		{"same duration, other spelling", types.StringValue("1h30m"), types.StringValue("90m"), types.StringValue("1h30m")},
+		{"same spelling", types.StringValue("90m"), types.StringValue("90m"), types.StringValue("90m")},
+		{"different duration", types.StringValue("1h30m"), types.StringValue("2h"), types.StringValue("2h")},
+		{"no prior value", types.StringNull(), types.StringValue("90m"), types.StringValue("90m")},
+		{"unknown prior value", types.StringUnknown(), types.StringValue("90m"), types.StringValue("90m")},
+		{"value removed on the server", types.StringValue("90m"), types.StringNull(), types.StringNull()},
+		{"prior value is not a duration", types.StringValue("soon"), types.StringValue("90m"), types.StringValue("90m")},
+		{"current value is not a duration", types.StringValue("90m"), types.StringValue("soon"), types.StringValue("soon")},
+	}
+	for _, c := range cases {
+		if got := keepDurationSpelling(c.prior, c.current); !got.Equal(c.want) {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestKeepTimeSpelling(t *testing.T) {
+	cases := []struct {
+		name    string
+		prior   types.String
+		current types.String
+		want    types.String
+	}{
+		{"same instant, other offset", types.StringValue("2030-01-01T02:00:00+02:00"), types.StringValue("2030-01-01T00:00:00Z"), types.StringValue("2030-01-01T02:00:00+02:00")},
+		{"same instant, fractional seconds", types.StringValue("2030-01-01T00:00:00.000Z"), types.StringValue("2030-01-01T00:00:00Z"), types.StringValue("2030-01-01T00:00:00.000Z")},
+		{"different instant", types.StringValue("2030-01-01T00:00:00Z"), types.StringValue("2030-01-02T00:00:00Z"), types.StringValue("2030-01-02T00:00:00Z")},
+		{"no prior value", types.StringNull(), types.StringValue("2030-01-01T00:00:00Z"), types.StringValue("2030-01-01T00:00:00Z")},
+		{"value removed on the server", types.StringValue("2030-01-01T00:00:00Z"), types.StringNull(), types.StringNull()},
+		{"prior value is not a time", types.StringValue("tomorrow"), types.StringValue("2030-01-01T00:00:00Z"), types.StringValue("2030-01-01T00:00:00Z")},
+	}
+	for _, c := range cases {
+		if got := keepTimeSpelling(c.prior, c.current); !got.Equal(c.want) {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestSameCompiledScheduleSpec(t *testing.T) {
+	spec := &schedulev1.ScheduleSpec{
+		StructuredCalendar: []*schedulev1.StructuredCalendarSpec{{
+			Minute: []*schedulev1.Range{{Start: 15, End: 15, Step: 1}},
+			Hour:   []*schedulev1.Range{{Start: 8, End: 8, Step: 1}},
+		}},
+		Interval:     []*schedulev1.IntervalSpec{{Interval: durationpb.New(90 * time.Minute)}},
+		Jitter:       durationpb.New(time.Minute),
+		TimezoneName: "UTC",
+	}
+	stored, err := protojson.Marshal(compiledScheduleSpec(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !sameCompiledScheduleSpec(stored, spec) {
+		t.Error("expected the spec to match what was stored for it")
+	}
+
+	otherJitter := &schedulev1.ScheduleSpec{
+		StructuredCalendar: spec.StructuredCalendar,
+		Interval:           spec.Interval,
+		Jitter:             durationpb.New(time.Hour),
+		TimezoneName:       "Europe/Berlin",
+	}
+	if !sameCompiledScheduleSpec(stored, otherJitter) {
+		t.Error("jitter and time zone are compared on their own and must not affect the compiled spec")
+	}
+
+	otherCalendar := &schedulev1.ScheduleSpec{
+		StructuredCalendar: []*schedulev1.StructuredCalendarSpec{{
+			Minute: []*schedulev1.Range{{Start: 30, End: 30, Step: 1}},
+			Hour:   []*schedulev1.Range{{Start: 9, End: 9, Step: 1}},
+		}},
+		Interval: spec.Interval,
+	}
+	if sameCompiledScheduleSpec(stored, otherCalendar) {
+		t.Error("a different calendar must not match")
+	}
+
+	otherInterval := &schedulev1.ScheduleSpec{
+		StructuredCalendar: spec.StructuredCalendar,
+		Interval:           []*schedulev1.IntervalSpec{{Interval: durationpb.New(time.Hour)}},
+	}
+	if sameCompiledScheduleSpec(stored, otherInterval) {
+		t.Error("a different interval must not match")
+	}
+
+	if sameCompiledScheduleSpec(nil, spec) {
+		t.Error("nothing stored must not match")
+	}
+	if sameCompiledScheduleSpec([]byte("not json"), spec) {
+		t.Error("an unreadable stored value must not match")
+	}
+}
+
+func TestKeepScheduleSpecSpelling(t *testing.T) {
+	prior := func() *ScheduleSpecModel {
+		return &ScheduleSpecModel{
+			Intervals:     []IntervalModel{{Every: types.StringValue("1h30m"), Offset: types.StringValue("1m30s")}},
+			CalendarItems: []CalendarModel{{Month: types.StringValue("*"), DayOfWeek: types.StringValue("MON-FRI")}},
+			CronItems:     []types.String{types.StringValue("15 8 * * *")},
+			Jitter:        types.StringValue("1m30s"),
+			StartTime:     types.StringValue("2030-01-01T02:00:00+02:00"),
+		}
+	}
+	current := func() *ScheduleSpecModel {
+		return &ScheduleSpecModel{
+			Intervals: []IntervalModel{{Every: types.StringValue("90m"), Offset: types.StringValue("90s")}},
+			CalendarItems: []CalendarModel{
+				{Month: types.StringValue("1-12"), DayOfWeek: types.StringValue("1-5")},
+				{Month: types.StringValue("1-12"), DayOfWeek: types.StringValue("0-6")},
+			},
+			Jitter:    types.StringValue("90s"),
+			StartTime: types.StringValue("2030-01-01T00:00:00Z"),
+		}
+	}
+
+	same := current()
+	keepScheduleSpecSpelling(prior(), same, true)
+	if len(same.CalendarItems) != 1 || same.CalendarItems[0].DayOfWeek.ValueString() != "MON-FRI" {
+		t.Errorf("unchanged spec: expected the calendar items from state, got %+v", same.CalendarItems)
+	}
+	if len(same.CronItems) != 1 || same.CronItems[0].ValueString() != "15 8 * * *" {
+		t.Errorf("unchanged spec: expected the cron items from state, got %+v", same.CronItems)
+	}
+	if same.Intervals[0].Every.ValueString() != "1h30m" || same.Jitter.ValueString() != "1m30s" || same.StartTime.ValueString() != "2030-01-01T02:00:00+02:00" {
+		t.Errorf("unchanged spec: expected the spellings from state, got %+v", same)
+	}
+
+	changed := current()
+	keepScheduleSpecSpelling(prior(), changed, false)
+	if len(changed.CalendarItems) != 2 || changed.CalendarItems[0].DayOfWeek.ValueString() != "1-5" {
+		t.Errorf("changed spec: expected the calendar items from the server, got %+v", changed.CalendarItems)
+	}
+	if changed.CronItems != nil {
+		t.Errorf("changed spec: expected no cron items, got %+v", changed.CronItems)
+	}
+	if changed.Intervals[0].Every.ValueString() != "1h30m" || changed.Intervals[0].Offset.ValueString() != "1m30s" {
+		t.Errorf("changed spec: an interval of the same length keeps its spelling, got %+v", changed.Intervals)
+	}
+
+	moreIntervals := current()
+	moreIntervals.Intervals = append(moreIntervals.Intervals, IntervalModel{Every: types.StringValue("2h")})
+	keepScheduleSpecSpelling(prior(), moreIntervals, false)
+	if moreIntervals.Intervals[0].Every.ValueString() != "90m" {
+		t.Errorf("another number of intervals: expected the values from the server, got %+v", moreIntervals.Intervals)
+	}
+
+	keepScheduleSpecSpelling(nil, current(), true)
+	keepScheduleSpecSpelling(prior(), nil, true)
 }

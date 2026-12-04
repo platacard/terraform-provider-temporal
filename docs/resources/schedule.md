@@ -137,10 +137,10 @@ Optional:
 
 - `comment` (String) Optional comment describing this calendar entry
 - `day_of_month` (String) Day of month specification (e.g., '1', '1,15', '1-31')
-- `day_of_week` (String) Day of week specification in numeric format (e.g., '1', '1-6', '1,3,5')
+- `day_of_week` (String) Day of week specification, as numbers or names (e.g., '1', '1-6', '1,3,5', 'MON-FRI')
 - `hour` (String) Hour specification (e.g., '9', '9-17', '11-14')
 - `minute` (String) Minute specification (e.g., '0', '0,30', '*/15', '*')
-- `month` (String) Month specification in numeric format (e.g., '1', '1,2,9', '1-12')
+- `month` (String) Month specification, as numbers or names (e.g., '1', '1,2,9', '1-12', 'JAN,MAR')
 - `second` (String) Second specification (e.g., '0', '0,30', '*')
 - `year` (String) Year specification (e.g., '2022', '2022-2025')
 

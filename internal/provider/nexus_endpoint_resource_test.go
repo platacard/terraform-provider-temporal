@@ -7,15 +7,14 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	nexusv1 "go.temporal.io/api/nexus/v1"
 	"go.temporal.io/api/operatorservice/v1"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
@@ -23,33 +22,25 @@ func testAccNexusEndpointName() string {
 	return "tf-acc-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlpha)
 }
 
-func testAccNexusOperatorClient() (operatorservice.OperatorServiceClient, func() error, error) {
-	conn, err := grpc.NewClient("127.0.0.1:7233", grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		return nil, nil, err
-	}
+func testAccCheckNexusEndpointDestroy(t *testing.T) resource.TestCheckFunc {
+	client := operatorservice.NewOperatorServiceClient(testAccTemporalConn(t))
 
-	return operatorservice.NewOperatorServiceClient(conn), conn.Close, nil
-}
+	return func(s *terraform.State) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 
-func testAccCheckNexusEndpointDestroy(s *terraform.State) error {
-	client, closeConn, err := testAccNexusOperatorClient()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = closeConn() }()
-
-	for _, rs := range s.RootModule().Resources {
-		if rs.Type != "temporal_nexus_endpoint" {
-			continue
+		for _, rs := range s.RootModule().Resources {
+			if rs.Type != "temporal_nexus_endpoint" {
+				continue
+			}
+			_, err := client.GetNexusEndpoint(ctx, &operatorservice.GetNexusEndpointRequest{Id: rs.Primary.ID})
+			if status.Code(err) != codes.NotFound {
+				return fmt.Errorf("Nexus endpoint %s still exists (error: %v)", rs.Primary.ID, err)
+			}
 		}
-		_, err := client.GetNexusEndpoint(context.Background(), &operatorservice.GetNexusEndpointRequest{Id: rs.Primary.ID})
-		if status.Code(err) != codes.NotFound {
-			return fmt.Errorf("Nexus endpoint %s still exists (error: %v)", rs.Primary.ID, err)
-		}
-	}
 
-	return nil
+		return nil
+	}
 }
 
 func testAccNexusEndpointWorkerConfig(name, description, taskQueue string) string {
@@ -86,7 +77,7 @@ func TestAccNexusEndpointResource_WorkerTarget(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckNexusEndpointDestroy,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
 		Steps: []resource.TestStep{
 			{
 				Config: testAccNexusEndpointWorkerConfig(name, `description = "first"`, "queue-one"),
@@ -147,7 +138,7 @@ func TestAccNexusEndpointResource_ExternalTarget(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckNexusEndpointDestroy,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
 		Steps: []resource.TestStep{
 			{
 				Config: testAccNexusEndpointExternalConfig(name, `description = ""`, "https://example.com/nexus"),
@@ -191,18 +182,10 @@ func TestAccNexusEndpointResource_ImportUpperCaseID(t *testing.T) {
 	if os.Getenv("TF_ACC") == "" {
 		t.Skip("acceptance test")
 	}
-	client, closeConn, err := testAccNexusOperatorClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := closeConn(); err != nil {
-			t.Errorf("failed to close Temporal connection: %v", err)
-		}
-	}()
-	ctx := context.Background()
+	client := operatorservice.NewOperatorServiceClient(testAccTemporalConn(t))
 
 	name := testAccNexusEndpointName()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	createResp, err := client.CreateNexusEndpoint(ctx, &operatorservice.CreateNexusEndpointRequest{
 		Spec: &nexusv1.EndpointSpec{
 			Name: name,
@@ -211,19 +194,25 @@ func TestAccNexusEndpointResource_ImportUpperCaseID(t *testing.T) {
 			}},
 		},
 	})
+	cancel()
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := createResp.GetEndpoint().GetId()
-	defer func() {
-		_, _ = client.DeleteNexusEndpoint(ctx, &operatorservice.DeleteNexusEndpointRequest{Id: id, Version: 1})
-	}()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := client.DeleteNexusEndpoint(ctx, &operatorservice.DeleteNexusEndpointRequest{Id: id, Version: 1})
+		if err != nil && status.Code(err) != codes.NotFound {
+			t.Logf("could not delete Nexus endpoint %s: %s", id, err)
+		}
+	})
 
 	config := testAccNexusEndpointExternalConfig(name, "", "https://example.com/nexus")
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckNexusEndpointDestroy,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
 		Steps: []resource.TestStep{
 			{
 				Config:             config,
@@ -243,19 +232,22 @@ func TestAccNexusEndpointResource_ImportUpperCaseID(t *testing.T) {
 		},
 	})
 
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	if _, err := client.GetNexusEndpoint(ctx, &operatorservice.GetNexusEndpointRequest{Id: id}); status.Code(err) != codes.NotFound {
 		t.Errorf("the imported endpoint %s was not deleted on destroy (error: %v)", id, err)
 	}
 }
 
 func TestAccNexusEndpointResource_DeletedOutsideTerraform(t *testing.T) {
+	client := operatorservice.NewOperatorServiceClient(testAccTemporalConn(t))
 	name := testAccNexusEndpointName()
 	config := testAccNexusEndpointWorkerConfig(name, "", "queue")
 	var id string
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckNexusEndpointDestroy,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
 		Steps: []resource.TestStep{
 			{
 				Config: config,
@@ -266,12 +258,9 @@ func TestAccNexusEndpointResource_DeletedOutsideTerraform(t *testing.T) {
 			},
 			{
 				PreConfig: func() {
-					client, closeConn, err := testAccNexusOperatorClient()
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer func() { _ = closeConn() }()
-					if _, err := client.DeleteNexusEndpoint(context.Background(), &operatorservice.DeleteNexusEndpointRequest{Id: id, Version: 1}); err != nil {
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if _, err := client.DeleteNexusEndpoint(ctx, &operatorservice.DeleteNexusEndpointRequest{Id: id, Version: 1}); err != nil {
 						t.Fatal(err)
 					}
 				},
@@ -379,7 +368,7 @@ resource "temporal_nexus_endpoint" "test" {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckNexusEndpointDestroy,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
 		Steps: []resource.TestStep{
 			{
 				Config: config("queue-one"),

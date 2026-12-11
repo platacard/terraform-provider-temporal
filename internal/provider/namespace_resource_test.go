@@ -142,7 +142,7 @@ func TestAccNamespaceAlreadyExsits(t *testing.T) {
 					owner_email = "test@example.org"
 				}
 				`,
-				ExpectError: regexp.MustCompile("namespace registration failed.*code = AlreadyExists"),
+				ExpectError: regexp.MustCompile(`namespace\s+is\s+already\s+registered`),
 			},
 		},
 	})

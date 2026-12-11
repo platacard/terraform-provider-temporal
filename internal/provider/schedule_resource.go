@@ -184,6 +184,7 @@ func (r *ScheduleResource) Schema(ctx context.Context, req resource.SchemaReques
 			"search_attributes": schema.MapAttribute{
 				MarkdownDescription: "Indexed attributes of the schedule, which can be used to filter schedules. " +
 					"Each value is the JSON encoding of the attribute value, for example `jsonencode(\"billing\")`, `jsonencode(42)` or `jsonencode([\"a\", \"b\"])`. " +
+					"A number that the server would round when it updates the schedule is rejected, for example `9007199254740993`. " +
 					"The attributes have to be registered in the namespace, for example with `temporal_search_attribute`. " +
 					"When this argument is set, it is the complete set: attributes that are not listed are removed, and an empty map removes all of them. " +
 					"When it is not set, the search attributes of the schedule are left as they are, but they are not copied to the new schedule when the schedule is replaced",
@@ -195,6 +196,7 @@ func (r *ScheduleResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 				PlanModifiers: []planmodifier.Map{
 					mapplanmodifier.UseStateForUnknown(),
+					keepSearchAttributesSpelling{},
 				},
 			},
 			"spec": schema.SingleNestedAttribute{
@@ -689,7 +691,17 @@ func (r *ScheduleResource) Update(ctx context.Context, req resource.UpdateReques
 	}
 
 	if searchAttributes != nil {
-		if err := awaitScheduleSearchAttributes(ctx, client, &data, searchAttributes, scheduleSearchAttributesTimeout); err != nil {
+		observed, err := awaitScheduleSearchAttributes(ctx, client, &data, searchAttributes, scheduleSearchAttributesTimeout)
+		if err != nil {
+			// The rest of the schedule is already updated, so state follows it.
+			if observed == nil {
+				data.SearchAttributes = priorSearchAttributes
+			} else {
+				data.SearchAttributes, diags = convertScheduleSearchAttributes(ctx, data.SearchAttributes, observed)
+				resp.Diagnostics.Append(diags...)
+			}
+			resp.Diagnostics.Append(rememberCompiledScheduleSpec(ctx, client, &data, resp.Private)...)
+			resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 			resp.Diagnostics.AddError(
 				"Error Updating Schedule",
 				fmt.Sprintf("Schedule %s was updated, but its search attributes could not be confirmed: %s", data.ScheduleID.ValueString(), err.Error()),

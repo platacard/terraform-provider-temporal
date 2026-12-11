@@ -124,6 +124,7 @@ data "temporal_schedule" "test" {
 					resource.TestCheckResourceAttr("data.temporal_schedule.test", "schedule_id", scheduleName),
 					resource.TestCheckResourceAttr("data.temporal_schedule.test", "memo.%", "1"),
 					resource.TestCheckResourceAttr("data.temporal_schedule.test", "memo.owner", "terraform"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "search_attributes.%", "0"),
 					resource.TestCheckResourceAttr("data.temporal_schedule.test", "spec.intervals.#", "1"),
 					resource.TestCheckResourceAttr("data.temporal_schedule.test", "spec.intervals.0.every", "48h"),
 					resource.TestCheckResourceAttr("data.temporal_schedule.test", "spec.intervals.0.offset", "1h"),
@@ -301,6 +302,45 @@ data "temporal_schedule" "missing" {
 }
 `, scheduleName),
 				ExpectError: regexp.MustCompile("Could not read schedule"),
+			},
+		},
+	})
+}
+
+func TestAccScheduleDataSource_SearchAttributes(t *testing.T) {
+	prefix := "TfAcc" + acctest.RandStringFromCharSet(6, acctest.CharSetAlpha)
+	scheduleName := "provider-test-ds-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	dataSource := `
+data "temporal_schedule" "test" {
+  namespace   = temporal_schedule.test.namespace
+  schedule_id = temporal_schedule.test.schedule_id
+}
+`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccScheduleSearchAttributesConfig(prefix, scheduleName, "", fmt.Sprintf(`
+  search_attributes = {
+    %[1]sKeyword     = jsonencode("billing")
+    %[1]sKeywordList = jsonencode(["a", "b"])
+  }`, prefix)) + dataSource,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "search_attributes.%", "2"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "search_attributes."+prefix+"Keyword", `"billing"`),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "search_attributes."+prefix+"KeywordList", `["a","b"]`),
+				),
+			},
+			{
+				Config: testAccScheduleSearchAttributesConfig(prefix, scheduleName, "", fmt.Sprintf(`
+  search_attributes = {
+    %[1]sKeyword = jsonencode("operations")
+  }`, prefix)) + dataSource,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "search_attributes.%", "1"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "search_attributes."+prefix+"Keyword", `"operations"`),
+				),
 			},
 		},
 	})

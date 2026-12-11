@@ -1,7 +1,19 @@
+# Search attributes have to be registered in the namespace before a schedule can use them.
+resource "temporal_search_attribute" "team" {
+  namespace = "default"
+  name      = "Team"
+  type      = "Keyword"
+}
+
 # Manage an example schedule.
 resource "temporal_schedule" "daily_cleanup" {
-  namespace   = default
+  namespace   = "default"
   schedule_id = "daily-cleanup-task"
+
+  # Each value is the JSON encoding of the attribute value.
+  search_attributes = {
+    Team = jsonencode("platform")
+  }
 
   spec = {
     intervals = [{
@@ -39,13 +51,8 @@ resource "temporal_schedule" "daily_cleanup" {
       execution_timeout = "1h"
       run_timeout       = "30m"
       task_timeout      = "10s"
-
-      retry_policy = {
-        initial_interval    = "1s"
-        backoff_coefficient = 2.0
-        maximum_interval    = "100s"
-        maximum_attempts    = 5
-      }
     }
   }
+
+  depends_on = [temporal_search_attribute.team]
 }

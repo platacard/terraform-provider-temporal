@@ -3,11 +3,20 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	commonv1 "go.temporal.io/api/common/v1"
 	schedulev1 "go.temporal.io/api/schedule/v1"
@@ -16,6 +25,7 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -359,5 +369,373 @@ func TestRememberCompiledScheduleSpec_ReadBackFails(t *testing.T) {
 	}
 	if stored, ok := private[schedulePrivateCompiledSpec]; ok {
 		t.Fatalf("the record of the previous spec was kept: %s", stored)
+	}
+}
+
+func TestSearchAttributeValueValidator(t *testing.T) {
+	cases := map[string]struct {
+		value   types.String
+		problem string
+	}{
+		"string":                       {types.StringValue(`"billing"`), ""},
+		"number":                       {types.StringValue(`42`), ""},
+		"fraction":                     {types.StringValue(`1.5`), ""},
+		"fraction with a zero":         {types.StringValue(`1.50`), ""},
+		"fraction that is not binary":  {types.StringValue(`0.1`), ""},
+		"exponent":                     {types.StringValue(`1e21`), ""},
+		"negative zero":                {types.StringValue(`-0.0`), ""},
+		"largest exact integer":        {types.StringValue(`9007199254740992`), ""},
+		"exact integer above 2^53":     {types.StringValue(`18014398509481984`), ""},
+		"boolean":                      {types.StringValue(`true`), ""},
+		"list of strings":              {types.StringValue(`["a","b"]`), ""},
+		"list of numbers":              {types.StringValue(`[1, 2.5]`), ""},
+		"list of booleans":             {types.StringValue(`[true, false]`), ""},
+		"list with one number":         {types.StringValue(`[5]`), ""},
+		"padded":                       {types.StringValue(" 42\n"), ""},
+		"unknown value":                {types.StringUnknown(), ""},
+		"null value":                   {types.StringNull(), "A null value is not"},
+		"text that is not":             {types.StringValue(`billing`), "is not JSON"},
+		"empty string":                 {types.StringValue(``), "is not JSON"},
+		"two values":                   {types.StringValue(`1 2`), "is not JSON"},
+		"text after the value":         {types.StringValue(`"a" b`), "is not JSON"},
+		"JSON null":                    {types.StringValue(`null`), "It has to be a string"},
+		"object":                       {types.StringValue(`{"a":1}`), "It has to be a string"},
+		"empty list":                   {types.StringValue(`[]`), "An empty list"},
+		"integer that is rounded":      {types.StringValue(`9007199254740993`), "the server stores it as 9007199254740992"},
+		"fraction that is rounded":     {types.StringValue(`0.1000000000000000055`), "the server stores it as 0.1"},
+		"number that becomes zero":     {types.StringValue(`1e-400`), "the server stores it as 0"},
+		"number out of range":          {types.StringValue(`1e400`), "The number 1e400 is out of the range"},
+		"negative number out of range": {types.StringValue(`-1e400`), "The number -1e400 is out of the range"},
+		"list with a rounded number":   {types.StringValue(`[1, 9007199254740993]`), "the server stores it as 9007199254740992"},
+		"list with a null":             {types.StringValue(`["a", null]`), "A list can only hold"},
+		"list of nulls":                {types.StringValue(`[null]`), "A list can only hold"},
+		"list in a list":               {types.StringValue(`[["a"]]`), "A list can only hold"},
+		"list with an object":          {types.StringValue(`[{}]`), "A list can only hold"},
+		"string and number":            {types.StringValue(`["a", 1]`), "of one type"},
+		"number and boolean":           {types.StringValue(`[1, true]`), "of one type"},
+	}
+	for name, c := range cases {
+		resp := &validator.StringResponse{}
+		searchAttributeValueValidator{}.ValidateString(context.Background(), validator.StringRequest{
+			Path:        path.Root("search_attributes").AtMapKey("Key"),
+			ConfigValue: c.value,
+		}, resp)
+		if c.problem == "" {
+			if resp.Diagnostics.HasError() {
+				t.Errorf("%s: unexpected diagnostics: %v", name, resp.Diagnostics)
+			}
+			continue
+		}
+		if resp.Diagnostics.ErrorsCount() != 1 || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), c.problem) {
+			t.Errorf("%s: expected one error with %q, got %v", name, c.problem, resp.Diagnostics)
+		}
+	}
+}
+
+func TestKeepSearchAttributesSpelling(t *testing.T) {
+	values := func(elements map[string]attr.Value) types.Map {
+		return types.MapValueMust(types.StringType, elements)
+	}
+	state := values(map[string]attr.Value{"Team": types.StringValue(`"a\u003cb"`), "Level": types.StringValue(`1.5`), "Tags": types.StringValue(`["a","b"]`)})
+	respelled := values(map[string]attr.Value{"Team": types.StringValue(`"a<b"`), "Level": types.StringValue(`1.50`), "Tags": types.StringValue(`[ "a",  "b" ]`)})
+
+	cases := map[string]struct {
+		state, plan types.Map
+		keepState   bool
+	}{
+		"same values in another spelling": {state, respelled, true},
+		"identical":                       {state, state, true},
+		"both empty":                      {values(map[string]attr.Value{}), values(map[string]attr.Value{}), true},
+		"one value changed":               {state, values(map[string]attr.Value{"Team": types.StringValue(`"a<b"`), "Level": types.StringValue(`2`), "Tags": types.StringValue(`[ "a",  "b" ]`)}), false},
+		"one attribute removed":           {state, values(map[string]attr.Value{"Team": types.StringValue(`"a<b"`), "Level": types.StringValue(`1.50`)}), false},
+		"one attribute added":             {values(map[string]attr.Value{"Team": types.StringValue(`"a\u003cb"`)}), values(map[string]attr.Value{"Team": types.StringValue(`"a<b"`), "Level": types.StringValue(`1.50`)}), false},
+		"all removed":                     {state, values(map[string]attr.Value{}), false},
+		"no state":                        {types.MapNull(types.StringType), respelled, false},
+		"unknown plan":                    {state, types.MapUnknown(types.StringType), false},
+		"unknown value in the plan":       {state, values(map[string]attr.Value{"Team": types.StringValue(`"a<b"`), "Level": types.StringUnknown(), "Tags": types.StringValue(`[ "a",  "b" ]`)}), false},
+		"unknown value, empty in state":   {values(map[string]attr.Value{"Team": types.StringValue(``)}), values(map[string]attr.Value{"Team": types.StringUnknown()}), false},
+	}
+	for name, c := range cases {
+		resp := &planmodifier.MapResponse{PlanValue: c.plan}
+		keepSearchAttributesSpelling{}.PlanModifyMap(context.Background(), planmodifier.MapRequest{StateValue: c.state, PlanValue: c.plan}, resp)
+		want := c.plan
+		if c.keepState {
+			want = c.state
+		}
+		if !resp.PlanValue.Equal(want) {
+			t.Errorf("%s: got %s, want %s", name, resp.PlanValue, want)
+		}
+	}
+}
+
+func TestSameSearchAttributeValue(t *testing.T) {
+	cases := []struct {
+		left, right string
+		want        bool
+	}{
+		{`"billing"`, `"billing"`, true},
+		{` "padded" ` + "\n", `"padded"`, true},
+		{`"a<b>&c"`, `"a\u003cb\u003e\u0026c"`, true},
+		{`"\u00e9"`, `"é"`, true},
+		{`1.50`, `1.5`, true},
+		{`1e21`, `1e+21`, true},
+		{`1e21`, `1000000000000000000000`, true},
+		{`[ "a",  "b" ]`, `["a","b"]`, true},
+		{`true`, `true`, true},
+		{`not json`, `not json`, true},
+		{`9007199254740993`, `9007199254740992`, false},
+		{`"1"`, `1`, false},
+		{`1`, `true`, false},
+		{`["a","b"]`, `["b","a"]`, false},
+		{`["a"]`, `["a","b"]`, false},
+		{`["a"]`, `"a"`, false},
+		{`true`, `false`, false},
+		{`"billing"`, `"operations"`, false},
+		{`not json`, `"not json"`, false},
+	}
+	for _, c := range cases {
+		if got := sameSearchAttributeValue(c.left, c.right); got != c.want {
+			t.Errorf("%s and %s: got %t, want %t", c.left, c.right, got, c.want)
+		}
+		if got := sameSearchAttributeValue(c.right, c.left); got != c.want {
+			t.Errorf("%s and %s: got %t, want %t", c.right, c.left, got, c.want)
+		}
+	}
+}
+
+func TestConvertToSearchAttributes(t *testing.T) {
+	data, diags := types.MapValueFrom(context.Background(), types.StringType, map[string]string{
+		"Team":  `"billing"`,
+		"Tags":  `[ "a",  "b" ]`,
+		"Level": `42`,
+	})
+	if diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+
+	searchAttributes, diags := convertToSearchAttributes(context.Background(), data)
+	if diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	want := map[string]string{"Team": `"billing"`, "Tags": `[ "a",  "b" ]`, "Level": `42`}
+	if got := scheduleSearchAttributeValues(searchAttributes); !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	for name, payload := range searchAttributes.GetIndexedFields() {
+		if got := string(payload.GetMetadata()["encoding"]); got != "json/plain" {
+			t.Errorf("%s: got encoding %q, want json/plain", name, got)
+		}
+	}
+
+	empty, diags := convertToSearchAttributes(context.Background(), types.MapValueMust(types.StringType, map[string]attr.Value{}))
+	if diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	if empty == nil || len(empty.GetIndexedFields()) != 0 {
+		t.Errorf("empty map: got %v, want search attributes without fields", empty)
+	}
+}
+
+func TestConvertScheduleSearchAttributes(t *testing.T) {
+	emptyMap := types.MapValueMust(types.StringType, map[string]attr.Value{})
+	filledMap := types.MapValueMust(types.StringType, map[string]attr.Value{"Team": types.StringValue(`"old"`)})
+	onServer := &commonv1.SearchAttributes{IndexedFields: map[string]*commonv1.Payload{
+		"Team": {Data: []byte(`"billing"`)},
+		"Tags": {Data: []byte(`["a","b"]`)},
+	}}
+
+	cases := map[string]struct {
+		prior  types.Map
+		server *commonv1.SearchAttributes
+		want   types.Map
+	}{
+		"none on the server, null in state":          {types.MapNull(types.StringType), nil, types.MapNull(types.StringType)},
+		"none on the server, empty map in state":     {emptyMap, &commonv1.SearchAttributes{}, emptyMap},
+		"none on the server, values in state":        {filledMap, nil, types.MapNull(types.StringType)},
+		"none on the server, unknown in state":       {types.MapUnknown(types.StringType), nil, types.MapNull(types.StringType)},
+		"values on the server, null in state":        {types.MapNull(types.StringType), onServer, types.MapValueMust(types.StringType, map[string]attr.Value{"Team": types.StringValue(`"billing"`), "Tags": types.StringValue(`["a","b"]`)})},
+		"values on the server, other value in state": {filledMap, onServer, types.MapValueMust(types.StringType, map[string]attr.Value{"Team": types.StringValue(`"billing"`), "Tags": types.StringValue(`["a","b"]`)})},
+		"same values in another spelling": {
+			types.MapValueMust(types.StringType, map[string]attr.Value{"Team": types.StringValue(` "billing" `), "Tags": types.StringValue(`[ "a",  "b" ]`), "Gone": types.StringValue(`1`)}),
+			onServer,
+			types.MapValueMust(types.StringType, map[string]attr.Value{"Team": types.StringValue(` "billing" `), "Tags": types.StringValue(`[ "a",  "b" ]`)}),
+		},
+	}
+	for name, c := range cases {
+		got, diags := convertScheduleSearchAttributes(context.Background(), c.prior, c.server)
+		if diags.HasError() {
+			t.Fatalf("%s: unexpected diagnostics: %v", name, diags)
+		}
+		if !got.Equal(c.want) {
+			t.Errorf("%s: got %s, want %s", name, got, c.want)
+		}
+	}
+}
+
+type staleScheduleClient struct {
+	workflowservice.WorkflowServiceClient
+	responses []*workflowservice.DescribeScheduleResponse
+	calls     int
+}
+
+func (c *staleScheduleClient) DescribeSchedule(context.Context, *workflowservice.DescribeScheduleRequest, ...grpc.CallOption) (*workflowservice.DescribeScheduleResponse, error) {
+	response := c.responses[min(c.calls, len(c.responses)-1)]
+	c.calls++
+
+	return response, nil
+}
+
+func TestAwaitScheduleSearchAttributes(t *testing.T) {
+	describe := func(value string) *workflowservice.DescribeScheduleResponse {
+		return &workflowservice.DescribeScheduleResponse{SearchAttributes: &commonv1.SearchAttributes{
+			IndexedFields: map[string]*commonv1.Payload{"Team": {Data: []byte(value)}},
+		}}
+	}
+	want := describe(`"new"`).GetSearchAttributes()
+
+	client := &staleScheduleClient{responses: []*workflowservice.DescribeScheduleResponse{describe(`"old"`), describe(`"old"`), describe(`"new"`)}}
+	if _, err := awaitScheduleSearchAttributes(context.Background(), client, &ScheduleResourceModel{}, want, 5*time.Second); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if client.calls != 3 {
+		t.Errorf("got %d calls, want 3", client.calls)
+	}
+
+	client = &staleScheduleClient{responses: []*workflowservice.DescribeScheduleResponse{describe(`"new"`)}}
+	respelled := describe(` "\u006eew" `).GetSearchAttributes()
+	if _, err := awaitScheduleSearchAttributes(context.Background(), client, &ScheduleResourceModel{}, respelled, 5*time.Second); err != nil {
+		t.Fatalf("value in another spelling: unexpected error: %v", err)
+	}
+
+	client = &staleScheduleClient{responses: []*workflowservice.DescribeScheduleResponse{{}}}
+	if _, err := awaitScheduleSearchAttributes(context.Background(), client, &ScheduleResourceModel{}, &commonv1.SearchAttributes{}, 5*time.Second); err != nil {
+		t.Fatalf("removed search attributes: unexpected error: %v", err)
+	}
+	if client.calls != 1 {
+		t.Errorf("removed search attributes: got %d calls, want 1", client.calls)
+	}
+
+	client = &staleScheduleClient{responses: []*workflowservice.DescribeScheduleResponse{describe(`"older"`), describe(`"old"`)}}
+	observed, err := awaitScheduleSearchAttributes(context.Background(), client, &ScheduleResourceModel{}, want, 250*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), `"old"`) || !strings.Contains(err.Error(), `"new"`) {
+		t.Errorf("expected an error with the returned and the expected value, got %v", err)
+	}
+	if got := scheduleSearchAttributeValues(observed); !maps.Equal(got, map[string]string{"Team": `"old"`}) {
+		t.Errorf("expected the search attributes that were returned last, got %v", got)
+	}
+
+	client = &staleScheduleClient{responses: []*workflowservice.DescribeScheduleResponse{{}}}
+	observed, err = awaitScheduleSearchAttributes(context.Background(), client, &ScheduleResourceModel{}, want, 250*time.Millisecond)
+	if err == nil || observed == nil || len(observed.GetIndexedFields()) != 0 {
+		t.Errorf("no search attributes on the server: got %v and %v, want an error and an empty set", observed, err)
+	}
+
+	observed, err = awaitScheduleSearchAttributes(context.Background(), failingScheduleClient{}, &ScheduleResourceModel{}, want, 5*time.Second)
+	if err == nil || observed != nil {
+		t.Errorf("expected the error of DescribeSchedule and no search attributes, got %v and %v", observed, err)
+	}
+}
+
+type fakeScheduleConn struct {
+	grpc.ClientConnInterface
+	described *workflowservice.DescribeScheduleResponse
+}
+
+// The schedule changes at once, and the search attributes stay as they are.
+func (c *fakeScheduleConn) Invoke(_ context.Context, method string, args, reply any, _ ...grpc.CallOption) error {
+	switch method {
+	case workflowservice.WorkflowService_UpdateSchedule_FullMethodName:
+		request, ok := args.(*workflowservice.UpdateScheduleRequest)
+		if !ok {
+			return fmt.Errorf("unexpected request %T", args)
+		}
+		c.described.Schedule = request.GetSchedule()
+	case workflowservice.WorkflowService_DescribeSchedule_FullMethodName:
+		response, ok := reply.(*workflowservice.DescribeScheduleResponse)
+		if !ok {
+			return fmt.Errorf("unexpected response %T", reply)
+		}
+		proto.Merge(response, c.described)
+	default:
+		return fmt.Errorf("unexpected call of %s", method)
+	}
+
+	return nil
+}
+
+func TestScheduleResource_UpdateWithUnconfirmedSearchAttributes(t *testing.T) {
+	ctx := context.Background()
+	r := &ScheduleResource{}
+	var schemaResp resource.SchemaResponse
+	r.Schema(ctx, resource.SchemaRequest{}, &schemaResp)
+
+	model := func(cron, team string) *ScheduleResourceModel {
+		return &ScheduleResourceModel{
+			Namespace:        types.StringValue("default"),
+			ScheduleID:       types.StringValue("test"),
+			Memo:             types.MapNull(types.StringType),
+			SearchAttributes: types.MapValueMust(types.StringType, map[string]attr.Value{"Team": types.StringValue(team)}),
+			Spec:             &ScheduleSpecModel{CronItems: []types.String{types.StringValue(cron)}, TimeZone: types.StringValue("UTC")},
+			Action: &ScheduleActionModel{Workflow: &WorkflowActionModel{
+				WorkflowID:   types.StringValue("test-workflow"),
+				WorkflowType: types.StringValue("TestWorkflow"),
+				TaskQueue:    types.StringValue("test-queue"),
+			}},
+			State: &ScheduleStateModel{
+				Paused:           types.BoolValue(false),
+				LimitedActions:   types.BoolValue(false),
+				RemainingActions: types.Int64Value(0),
+				Notes:            types.StringValue(""),
+			},
+			Policy: &SchedulePolicyModel{
+				Overlap:        types.StringValue("Skip"),
+				CatchupWindow:  types.StringValue("5m"),
+				PauseOnFailure: types.BoolValue(false),
+			},
+		}
+	}
+	state := tfsdk.State{Schema: schemaResp.Schema}
+	if diags := state.Set(ctx, model("15 8 * * *", `"old"`)); diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	plan := tfsdk.Plan{Schema: schemaResp.Schema}
+	if diags := plan.Set(ctx, model("30 9 * * *", `"new"`)); diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+
+	conn := &fakeScheduleConn{described: &workflowservice.DescribeScheduleResponse{SearchAttributes: &commonv1.SearchAttributes{
+		IndexedFields: map[string]*commonv1.Payload{"Team": {Data: []byte(`"other"`)}},
+	}}}
+	r.client = conn
+
+	resp := &resource.UpdateResponse{State: state}
+	// The type of Private is internal to the framework, so the test cannot name it.
+	reflect.ValueOf(resp).Elem().FieldByName("Private").Set(reflect.New(reflect.TypeOf(resp.Private).Elem()))
+
+	ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	r.Update(ctx, resource.UpdateRequest{Plan: plan, State: state}, resp)
+
+	if resp.Diagnostics.ErrorsCount() != 1 || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "could not be confirmed") {
+		t.Fatalf("expected the error about the search attributes, got %v", resp.Diagnostics)
+	}
+
+	var saved ScheduleResourceModel
+	if diags := resp.State.Get(ctx, &saved); diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	if len(saved.Spec.CronItems) != 1 || saved.Spec.CronItems[0].ValueString() != "30 9 * * *" {
+		t.Errorf("state does not have the spec that the server has now: %v", saved.Spec.CronItems)
+	}
+	if want := types.MapValueMust(types.StringType, map[string]attr.Value{"Team": types.StringValue(`"other"`)}); !saved.SearchAttributes.Equal(want) {
+		t.Errorf("state does not have the search attributes that the server returned: got %s, want %s", saved.SearchAttributes, want)
+	}
+
+	compiled, diags := resp.Private.GetKey(ctx, schedulePrivateCompiledSpec)
+	if diags.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	if !sameCompiledScheduleSpec(compiled, conn.described.GetSchedule().GetSpec()) {
+		t.Errorf("the spec that the server has now was not remembered: %s", compiled)
 	}
 }

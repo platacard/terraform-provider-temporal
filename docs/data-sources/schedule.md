@@ -37,6 +37,7 @@ output "daily_cleanup_task_queue" {
 - `action` (Attributes) Action to execute on schedule (see [below for nested schema](#nestedatt--action))
 - `memo` (Map of String) Non-indexed key-value pairs for metadata. A JSON string is returned as its content, any other JSON value, including `null`, as its JSON text. The type of the value is therefore not kept: the string `"42"` and the number `42` both read as `42`. Binary values are base64-encoded
 - `policy_config` (Attributes) Schedule policy configuration (see [below for nested schema](#nestedatt--policy_config))
+- `search_attributes` (Map of String) Indexed attributes of the schedule. Each value is the JSON encoding of the attribute value, for example `"billing"`, `42` or `["a","b"]`
 - `spec` (Attributes) Schedule specification (see [below for nested schema](#nestedatt--spec))
 - `state` (Attributes) Schedule state (see [below for nested schema](#nestedatt--state))
 

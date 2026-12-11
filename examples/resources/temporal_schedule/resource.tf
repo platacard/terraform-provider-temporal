@@ -1,6 +1,6 @@
 # Manage an example schedule.
 resource "temporal_schedule" "daily_cleanup" {
-  namespace   = default
+  namespace   = "default"
   schedule_id = "daily-cleanup-task"
 
   spec = {
@@ -39,13 +39,6 @@ resource "temporal_schedule" "daily_cleanup" {
       execution_timeout = "1h"
       run_timeout       = "30m"
       task_timeout      = "10s"
-
-      retry_policy = {
-        initial_interval    = "1s"
-        backoff_coefficient = 2.0
-        maximum_interval    = "100s"
-        maximum_attempts    = 5
-      }
     }
   }
 }

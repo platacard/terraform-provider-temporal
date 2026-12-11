@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/hashicorp/go-uuid"
@@ -27,6 +28,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// Servers from 1.25 to 1.30 with Nexus turned off answer every endpoint call with NotFound and this message.
 const nexusAPIsDisabledMessage = "Nexus APIs are disabled"
 
 var (
@@ -126,7 +128,7 @@ func (r *NexusEndpointResource) Schema(ctx context.Context, req resource.SchemaR
 				},
 			},
 			"version": schema.Int64Attribute{
-				MarkdownDescription: "Data version of the endpoint, incremented by the server on every update. Updates fail when the endpoint was changed outside Terraform after the last refresh",
+				MarkdownDescription: "Data version of the endpoint, incremented by the server on every update. Updates fail when the endpoint was changed after this value was read",
 				Computed:            true,
 			},
 			"url_prefix": schema.StringAttribute{
@@ -231,10 +233,11 @@ func (r *NexusEndpointResource) Update(ctx context.Context, req resource.UpdateR
 		Spec:    data.endpointSpec(),
 	})
 	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error Updating Nexus Endpoint",
-			fmt.Sprintf("Could not update Nexus endpoint %s: %s", state.Id.ValueString(), err.Error()),
-		)
+		detail := fmt.Sprintf("Could not update Nexus endpoint %s: %s", state.Id.ValueString(), err.Error())
+		if status.Code(err) == codes.FailedPrecondition {
+			detail += "\n\nThe endpoint was changed after Terraform last read it. Run terraform plan again."
+		}
+		resp.Diagnostics.AddError("Error Updating Nexus Endpoint", detail)
 		return
 	}
 
@@ -317,7 +320,7 @@ func canonicalUUID(value string) (string, bool) {
 func isNexusEndpointNotFound(err error) bool {
 	st, ok := status.FromError(err)
 
-	return ok && st.Code() == codes.NotFound && st.Message() != nexusAPIsDisabledMessage
+	return ok && st.Code() == codes.NotFound && !strings.Contains(st.Message(), nexusAPIsDisabledMessage)
 }
 
 func (m *NexusEndpointModel) endpointSpec() *nexusv1.EndpointSpec {
@@ -376,6 +379,7 @@ func nexusEndpointDescriptionPayload(description types.String) *commonv1.Payload
 	if description.IsNull() || description.IsUnknown() {
 		return nil
 	}
+	// Marshalling a string cannot fail.
 	data, _ := json.Marshal(description.ValueString())
 
 	return &commonv1.Payload{
@@ -387,11 +391,10 @@ func nexusEndpointDescriptionPayload(description types.String) *commonv1.Payload
 func nexusEndpointDescription(payload *commonv1.Payload) (types.String, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
-	if payload == nil {
+	raw := payload.GetData()
+	if len(raw) == 0 {
 		return types.StringNull(), diags
 	}
-
-	raw := payload.GetData()
 
 	var value string
 	if err := json.Unmarshal(raw, &value); err != nil {

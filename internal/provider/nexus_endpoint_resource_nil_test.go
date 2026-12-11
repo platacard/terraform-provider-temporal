@@ -38,6 +38,7 @@ func TestIsNexusEndpointNotFound(t *testing.T) {
 	}{
 		{"missing endpoint", status.Error(codes.NotFound, "Nexus endpoint with ID `x` not found"), true},
 		{"Nexus disabled on the server", status.Error(codes.NotFound, nexusAPIsDisabledMessage), false},
+		{"Nexus disabled, longer message", status.Error(codes.NotFound, "rpc failed: "+nexusAPIsDisabledMessage+" on this cluster"), false},
 		{"other status", status.Error(codes.Internal, "boom"), false},
 		{"plain error", errors.New("boom"), false},
 		{"no error", nil, false},
@@ -84,6 +85,11 @@ func TestNexusEndpointDescription(t *testing.T) {
 	description, diags := nexusEndpointDescription(nil)
 	if !description.IsNull() || len(diags) != 0 {
 		t.Errorf("missing payload: got %s with diagnostics %v, want null", description, diags)
+	}
+
+	description, diags = nexusEndpointDescription(&commonv1.Payload{Metadata: map[string][]byte{"encoding": []byte("json/plain")}})
+	if !description.IsNull() || len(diags) != 0 {
+		t.Errorf("empty payload: got %s with diagnostics %v, want null", description, diags)
 	}
 
 	description, diags = nexusEndpointDescription(&commonv1.Payload{Data: []byte("plain text")})

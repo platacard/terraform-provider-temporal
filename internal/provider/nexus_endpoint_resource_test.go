@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	nexusv1 "go.temporal.io/api/nexus/v1"
 	"go.temporal.io/api/operatorservice/v1"
@@ -34,7 +35,7 @@ func testAccCheckNexusEndpointDestroy(t *testing.T) resource.TestCheckFunc {
 				continue
 			}
 			_, err := client.GetNexusEndpoint(ctx, &operatorservice.GetNexusEndpointRequest{Id: rs.Primary.ID})
-			if status.Code(err) != codes.NotFound {
+			if status.Code(err) != codes.NotFound || strings.Contains(status.Convert(err).Message(), "Nexus APIs are disabled") {
 				return fmt.Errorf("Nexus endpoint %s still exists (error: %v)", rs.Primary.ID, err)
 			}
 		}
@@ -273,6 +274,54 @@ func TestAccNexusEndpointResource_DeletedOutsideTerraform(t *testing.T) {
 						return nil
 					}),
 					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "version", "1"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccNexusEndpointResource_ChangedBeforeApply(t *testing.T) {
+	client := operatorservice.NewOperatorServiceClient(testAccTemporalConn(t))
+	name := testAccNexusEndpointName()
+	var id string
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccNexusEndpointWorkerConfig(name, "", "queue-one"),
+				Check: resource.TestCheckResourceAttrWith("temporal_nexus_endpoint.test", "id", func(value string) error {
+					id = value
+					return nil
+				}),
+			},
+			{
+				Config: testAccNexusEndpointWorkerConfig(name, "", "queue-two"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{testAccBeforeApply(func(ctx context.Context) error {
+						ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+						defer cancel()
+						_, err := client.UpdateNexusEndpoint(ctx, &operatorservice.UpdateNexusEndpointRequest{
+							Id:      id,
+							Version: 1,
+							Spec: &nexusv1.EndpointSpec{
+								Name: name,
+								Target: &nexusv1.EndpointTarget{Variant: &nexusv1.EndpointTarget_Worker_{
+									Worker: &nexusv1.EndpointTarget_Worker{Namespace: "default", TaskQueue: "queue-three"},
+								}},
+							},
+						})
+						return err
+					})},
+				},
+				ExpectError: regexp.MustCompile(`changed\s+after\s+Terraform\s+last\s+read\s+it`),
+			},
+			{
+				Config: testAccNexusEndpointWorkerConfig(name, "", "queue-two"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "worker_target.task_queue", "queue-two"),
+					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "version", "3"),
 				),
 			},
 		},

@@ -50,6 +50,11 @@ func (d *ScheduleDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 				ElementType: types.StringType,
 				Computed:    true,
 			},
+			"search_attributes": schema.MapAttribute{
+				MarkdownDescription: "Indexed attributes of the schedule. Each value is the JSON encoding of the attribute value, for example `\"billing\"`, `42` or `[\"a\",\"b\"]`",
+				ElementType:         types.StringType,
+				Computed:            true,
+			},
 			"spec": schema.SingleNestedAttribute{
 				MarkdownDescription: "Schedule specification",
 				Computed:            true,
@@ -260,11 +265,18 @@ func (d *ScheduleDataSource) Read(ctx context.Context, req datasource.ReadReques
 		return
 	}
 
+	searchAttributes, diags := scheduleSearchAttributesToMap(ctx, describeResp.GetSearchAttributes())
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	schedule := describeResp.GetSchedule()
 	action, diags := convertScheduleAction(schedule.GetAction(), true)
 	resp.Diagnostics.Append(diags...)
 
 	data.Memo = memo
+	data.SearchAttributes = searchAttributes
 	data.Spec = scheduleDataSourceSpec(schedule.GetSpec())
 	data.Action = action
 	data.State = &ScheduleStateModel{

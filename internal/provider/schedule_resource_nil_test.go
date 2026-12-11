@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -143,6 +144,33 @@ func TestConvertScheduleAction_Input(t *testing.T) {
 	model, diags := convertScheduleAction(newAction(), false)
 	if len(diags) != 0 || !model.Workflow.Input.IsNull() {
 		t.Errorf("no arguments: got input %s with diagnostics %v, want null", model.Workflow.Input, diags)
+	}
+}
+
+func TestConvertMemo(t *testing.T) {
+	for name, memo := range map[string]*commonv1.Memo{"missing": nil, "empty": {}} {
+		result, diags := convertMemo(context.Background(), memo)
+		if !result.IsNull() || len(diags) != 0 {
+			t.Errorf("%s memo: got %s with diagnostics %v, want null", name, result, diags)
+		}
+	}
+
+	result, diags := convertMemo(context.Background(), &commonv1.Memo{Fields: map[string]*commonv1.Payload{
+		"text":   {Data: []byte(`"plain"`)},
+		"number": {Data: []byte(`42`)},
+		"object": {Data: []byte(`{"a":1}`)},
+	}})
+	if len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+
+	got := map[string]string{}
+	if d := result.ElementsAs(context.Background(), &got, false); d.HasError() {
+		t.Fatalf("unexpected diagnostics: %v", d)
+	}
+	want := map[string]string{"text": "plain", "number": "42", "object": `{"a":1}`}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }
 

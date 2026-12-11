@@ -737,6 +737,92 @@ resource "temporal_schedule" "test" {
 	})
 }
 
+func TestAccScheduleResource_ImportedMemoValues(t *testing.T) {
+	scheduleName := "provider-test-memo-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	jsonPayload := func(data string) *commonv1.Payload {
+		return &commonv1.Payload{
+			Metadata: map[string][]byte{"encoding": []byte("json/plain")},
+			Data:     []byte(data),
+		}
+	}
+	config := providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+
+  memo = {
+    text   = "plain"
+    number = "42"
+    object = jsonencode({ a = 1 })
+  }
+
+  spec = {
+    cron_items = ["15 8 * * *"]
+  }
+
+  state = {}
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-memo"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+}
+`, scheduleName)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					testAccCreateSchedule(t, &workflowservice.CreateScheduleRequest{
+						Namespace:  "default",
+						ScheduleId: scheduleName,
+						Memo: &commonv1.Memo{Fields: map[string]*commonv1.Payload{
+							"text":   jsonPayload(`"plain"`),
+							"number": jsonPayload(`42`),
+							"object": jsonPayload(`{"a":1}`),
+						}},
+						Schedule: &schedulev1.Schedule{
+							Spec: &schedulev1.ScheduleSpec{CronString: []string{"15 8 * * *"}},
+							Action: &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{
+								StartWorkflow: &workflowv1.NewWorkflowExecutionInfo{
+									WorkflowId:   "test-workflow-memo",
+									WorkflowType: &commonv1.WorkflowType{Name: "TestWorkflow"},
+									TaskQueue:    &taskqueuev1.TaskQueue{Name: "test-queue"},
+								},
+							}},
+						},
+					})
+				},
+				Config:             config,
+				ResourceName:       "temporal_schedule.test",
+				ImportState:        true,
+				ImportStateId:      "default:" + scheduleName,
+				ImportStatePersist: true,
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("temporal_schedule.test", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "memo.%", "3"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "memo.text", "plain"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "memo.number", "42"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "memo.object", `{"a":1}`),
+				),
+			},
+		},
+	})
+}
+
 func TestAccScheduleResource_DeletedOutsideTerraform(t *testing.T) {
 	scheduleName := acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
 	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))

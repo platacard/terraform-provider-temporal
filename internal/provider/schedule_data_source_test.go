@@ -19,6 +19,8 @@ import (
 	taskqueuev1 "go.temporal.io/api/taskqueue/v1"
 	workflowv1 "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -43,7 +45,7 @@ func testAccCreateSchedule(t *testing.T, request *workflowservice.CreateSchedule
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_, err := client.DeleteSchedule(ctx, &workflowservice.DeleteScheduleRequest{Namespace: request.GetNamespace(), ScheduleId: request.GetScheduleId()})
-		if err != nil {
+		if err != nil && status.Code(err) != codes.NotFound {
 			t.Logf("could not delete schedule %s: %s", request.GetScheduleId(), err)
 		}
 	})

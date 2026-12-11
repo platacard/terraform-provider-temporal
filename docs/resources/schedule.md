@@ -80,7 +80,7 @@ resource "temporal_schedule" "daily_cleanup" {
 
 ### Optional
 
-- `memo` (Map of String) Non-indexed key-value pairs for metadata
+- `memo` (Map of String) Non-indexed key-value pairs for metadata. Values are written as JSON strings. A value of another JSON type, set outside Terraform, is read as its JSON text, and a binary value base64-encoded
 
 <a id="nestedatt--action"></a>
 ### Nested Schema for `action`

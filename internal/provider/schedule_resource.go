@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 
@@ -171,9 +169,10 @@ func (r *ScheduleResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 			},
 			"memo": schema.MapAttribute{
-				MarkdownDescription: "Non-indexed key-value pairs for metadata",
-				ElementType:         types.StringType,
-				Optional:            true,
+				MarkdownDescription: "Non-indexed key-value pairs for metadata. Values are written as JSON strings. " +
+					"A value of another JSON type, set outside Terraform, is read as its JSON text, and a binary value base64-encoded",
+				ElementType: types.StringType,
+				Optional:    true,
 				Validators: []validator.Map{
 					mapvalidator.SizeAtLeast(1),
 				},
@@ -1167,27 +1166,11 @@ func convertScheduleAction(action *schedulev1.ScheduleAction, readOnly bool) (*S
 }
 
 func convertMemo(ctx context.Context, memo *commonv1.Memo) (types.Map, diag.Diagnostics) {
-	var diags diag.Diagnostics
-	if memo == nil || len(memo.Fields) == 0 {
-		return basetypes.MapValue{}, nil
+	if len(memo.GetFields()) == 0 {
+		return types.MapNull(types.StringType), nil
 	}
 
-	data := make(map[string]string)
-
-	for key, payload := range memo.Fields {
-		var value string
-
-		if err := json.Unmarshal(payload.Data, &value); err != nil {
-			diags.AddError(fmt.Sprintf("Failed to unmarshal payload: %s", string(payload.GetData())), err.Error())
-		}
-		data[key] = value
-	}
-	result, diags := types.MapValueFrom(ctx, types.StringType, data)
-	if diags.HasError() {
-		return basetypes.MapValue{}, diags
-	}
-
-	return result, diags
+	return scheduleMemoToMap(ctx, memo)
 }
 
 func convertToMemo(ctx context.Context, data types.Map) (*commonv1.Memo, diag.Diagnostics) {

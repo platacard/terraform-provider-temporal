@@ -234,7 +234,7 @@ func (r *NexusEndpointResource) Update(ctx context.Context, req resource.UpdateR
 	})
 	if err != nil {
 		detail := fmt.Sprintf("Could not update Nexus endpoint %s: %s", state.Id.ValueString(), err.Error())
-		if status.Code(err) == codes.FailedPrecondition {
+		if isNexusEndpointVersionConflict(err) {
 			detail += "\n\nThe endpoint was changed after Terraform last read it. Run terraform plan again."
 		}
 		resp.Diagnostics.AddError("Error Updating Nexus Endpoint", detail)
@@ -321,6 +321,13 @@ func isNexusEndpointNotFound(err error) bool {
 	st, ok := status.FromError(err)
 
 	return ok && st.Code() == codes.NotFound && !strings.Contains(st.Message(), nexusAPIsDisabledMessage)
+}
+
+// The server answers FailedPrecondition for other problems too, such as a target namespace that does not exist.
+func isNexusEndpointVersionConflict(err error) bool {
+	st, ok := status.FromError(err)
+
+	return ok && st.Code() == codes.FailedPrecondition && strings.Contains(st.Message(), "version mismatch")
 }
 
 func (m *NexusEndpointModel) endpointSpec() *nexusv1.EndpointSpec {

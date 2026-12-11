@@ -88,7 +88,7 @@ resource "temporal_schedule" "daily_cleanup" {
 ### Optional
 
 - `memo` (Map of String) Non-indexed key-value pairs for metadata. Values are written as JSON strings. A value of another JSON type, set outside Terraform, is read as its JSON text, and a binary value base64-encoded
-- `search_attributes` (Map of String) Indexed attributes of the schedule, which can be used to filter schedules. Each value is the JSON encoding of the attribute value, for example `jsonencode("billing")`, `jsonencode(42)` or `jsonencode(["a", "b"])`. The attributes have to be registered in the namespace, for example with `temporal_search_attribute`. When this argument is set, it is the complete set: attributes that are not listed are removed, and an empty map removes all of them. When it is not set, the search attributes of the schedule are left as they are, but they are not copied to the new schedule when the schedule is replaced
+- `search_attributes` (Map of String) Indexed attributes of the schedule, which can be used to filter schedules. Each value is the JSON encoding of the attribute value, for example `jsonencode("billing")`, `jsonencode(42)` or `jsonencode(["a", "b"])`. A number that the server would round when it updates the schedule is rejected, for example `9007199254740993`. The attributes have to be registered in the namespace, for example with `temporal_search_attribute`. When this argument is set, it is the complete set: attributes that are not listed are removed, and an empty map removes all of them. When it is not set, the search attributes of the schedule are left as they are, but they are not copied to the new schedule when the schedule is replaced
 
 <a id="nestedatt--action"></a>
 ### Nested Schema for `action`

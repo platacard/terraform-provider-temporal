@@ -50,6 +50,26 @@ func TestIsNexusEndpointNotFound(t *testing.T) {
 	}
 }
 
+func TestIsNexusEndpointVersionConflict(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"stale endpoint version", status.Error(codes.FailedPrecondition, "nexus endpoint version mismatch. received: 1 expected 2"), true},
+		{"stale table version", status.Error(codes.FailedPrecondition, "nexus endpoints table version mismatch. received: 1 expected 2"), true},
+		{"missing target namespace", status.Error(codes.FailedPrecondition, "could not verify namespace referenced by target exists: Namespace x is not found."), false},
+		{"other status", status.Error(codes.InvalidArgument, "version mismatch"), false},
+		{"plain error", errors.New("version mismatch"), false},
+		{"no error", nil, false},
+	}
+	for _, c := range cases {
+		if got := isNexusEndpointVersionConflict(c.err); got != c.want {
+			t.Errorf("%s: got %t, want %t", c.name, got, c.want)
+		}
+	}
+}
+
 func TestNexusEndpointDescriptionPayload(t *testing.T) {
 	if payload := nexusEndpointDescriptionPayload(types.StringNull()); payload != nil {
 		t.Errorf("null description: expected no payload, got %v", payload)

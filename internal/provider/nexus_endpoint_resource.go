@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -38,7 +39,9 @@ var (
 	_ resource.ResourceWithImportState      = &NexusEndpointResource{}
 
 	nexusEndpointNameRegex        = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9\-]*[a-zA-Z0-9]$`)
-	nexusEndpointExternalURLRegex = regexp.MustCompile(`^https?://`)
+	nexusEndpointExternalURLRegex = regexp.MustCompile(`(?i)^https?://`)
+
+	errNexusEndpointNotFound = errors.New("not found")
 )
 
 func NewNexusEndpointResource() resource.Resource {
@@ -84,7 +87,7 @@ func (r *NexusEndpointResource) Schema(ctx context.Context, req resource.SchemaR
 				},
 			},
 			"name": schema.StringAttribute{
-				MarkdownDescription: "Endpoint name, unique within the cluster. Must start with a letter, end with a letter or a digit, and contain only letters, digits and hyphens. The endpoint is renamed in place, which breaks callers that reference the old name",
+				MarkdownDescription: "Endpoint name, unique within the cluster. Must start with a letter, end with a letter or a digit, and contain only letters, digits and hyphens. The endpoint is renamed in place, which breaks callers that reference the old name. The server keeps the old name reserved until its matching service reloads the list of endpoints, for example after a restart, so a new endpoint cannot take the old name before that",
 				Required:            true,
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(nexusEndpointNameRegex, "must start with a letter, end with a letter or a digit, and contain only letters, digits and hyphens"),
@@ -182,7 +185,7 @@ func (r *NexusEndpointResource) Create(ctx context.Context, req resource.CreateR
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"Error Creating Nexus Endpoint",
-			fmt.Sprintf("Could not create Nexus endpoint %s: %s", data.Name.ValueString(), err.Error()),
+			fmt.Sprintf("Could not create Nexus endpoint %s: %s%s", data.Name.ValueString(), err.Error(), nexusEndpointErrorHint(err)),
 		)
 		return
 	}
@@ -200,7 +203,7 @@ func (r *NexusEndpointResource) Read(ctx context.Context, req resource.ReadReque
 	}
 
 	getResp, err := r.client.GetNexusEndpoint(ctx, &operatorservice.GetNexusEndpointRequest{
-		Id: data.Id.ValueString(),
+		Id: data.endpointID(),
 	})
 	if err != nil {
 		if isNexusEndpointNotFound(err) {
@@ -209,7 +212,7 @@ func (r *NexusEndpointResource) Read(ctx context.Context, req resource.ReadReque
 		}
 		resp.Diagnostics.AddError(
 			"Error Reading Nexus Endpoint",
-			fmt.Sprintf("Could not read Nexus endpoint %s: %s", data.Id.ValueString(), err.Error()),
+			fmt.Sprintf("Could not read Nexus endpoint %s: %s", data.endpointID(), err.Error()),
 		)
 		return
 	}
@@ -227,17 +230,35 @@ func (r *NexusEndpointResource) Update(ctx context.Context, req resource.UpdateR
 		return
 	}
 
+	// The server does not check on update that the new name is free.
+	if !data.Name.Equal(state.Name) {
+		existing, err := findNexusEndpointByName(ctx, r.client, data.Name.ValueString())
+		if err != nil && !errors.Is(err, errNexusEndpointNotFound) {
+			resp.Diagnostics.AddError(
+				"Error Updating Nexus Endpoint",
+				fmt.Sprintf("Could not check that the name %s is free: %s", data.Name.ValueString(), err.Error()),
+			)
+			return
+		}
+		if err == nil && existing.GetId() != state.Id.ValueString() {
+			resp.Diagnostics.AddError(
+				"Error Updating Nexus Endpoint",
+				fmt.Sprintf("Could not rename Nexus endpoint %s: the name %s is already used by endpoint %s", state.Id.ValueString(), data.Name.ValueString(), existing.GetId()),
+			)
+			return
+		}
+	}
+
 	updateResp, err := r.client.UpdateNexusEndpoint(ctx, &operatorservice.UpdateNexusEndpointRequest{
 		Id:      state.Id.ValueString(),
 		Version: state.Version.ValueInt64(),
 		Spec:    data.endpointSpec(),
 	})
 	if err != nil {
-		detail := fmt.Sprintf("Could not update Nexus endpoint %s: %s", state.Id.ValueString(), err.Error())
-		if isNexusEndpointVersionConflict(err) {
-			detail += "\n\nThe endpoint was changed after Terraform last read it. Run terraform plan again."
-		}
-		resp.Diagnostics.AddError("Error Updating Nexus Endpoint", detail)
+		resp.Diagnostics.AddError(
+			"Error Updating Nexus Endpoint",
+			fmt.Sprintf("Could not update Nexus endpoint %s: %s%s", state.Id.ValueString(), err.Error(), nexusEndpointErrorHint(err)),
+		)
 		return
 	}
 
@@ -254,13 +275,13 @@ func (r *NexusEndpointResource) Delete(ctx context.Context, req resource.DeleteR
 	}
 
 	_, err := r.client.DeleteNexusEndpoint(ctx, &operatorservice.DeleteNexusEndpointRequest{
-		Id:      data.Id.ValueString(),
+		Id:      data.endpointID(),
 		Version: data.Version.ValueInt64(),
 	})
 	if err != nil && !isNexusEndpointNotFound(err) {
 		resp.Diagnostics.AddError(
 			"Error Deleting Nexus Endpoint",
-			fmt.Sprintf("Could not delete Nexus endpoint %s: %s", data.Id.ValueString(), err.Error()),
+			fmt.Sprintf("Could not delete Nexus endpoint %s: %s%s", data.endpointID(), err.Error(), nexusEndpointErrorHint(err)),
 		)
 	}
 }
@@ -297,11 +318,13 @@ func findNexusEndpointByName(ctx context.Context, client operatorservice.Operato
 	if err != nil {
 		return nil, err
 	}
-	if len(listResp.GetEndpoints()) == 0 {
-		return nil, fmt.Errorf("not found")
+	// With an empty name the server lists every endpoint.
+	endpoints := listResp.GetEndpoints()
+	if len(endpoints) == 0 || endpoints[0].GetSpec().GetName() != name {
+		return nil, errNexusEndpointNotFound
 	}
 
-	return listResp.GetEndpoints()[0], nil
+	return endpoints[0], nil
 }
 
 func canonicalUUID(value string) (string, bool) {
@@ -323,11 +346,30 @@ func isNexusEndpointNotFound(err error) bool {
 	return ok && st.Code() == codes.NotFound && !strings.Contains(st.Message(), nexusAPIsDisabledMessage)
 }
 
-// The server answers FailedPrecondition for other problems too, such as a target namespace that does not exist.
-func isNexusEndpointVersionConflict(err error) bool {
+// The status code of both conflicts depends on where the server detects them, so only the message is matched.
+func nexusEndpointErrorHint(err error) string {
 	st, ok := status.FromError(err)
+	if !ok {
+		return ""
+	}
 
-	return ok && st.Code() == codes.FailedPrecondition && strings.Contains(st.Message(), "version mismatch")
+	switch {
+	case strings.Contains(st.Message(), "nexus endpoint version mismatch"):
+		return "\n\nThe endpoint was changed after Terraform last read it. Run terraform plan again."
+	case strings.Contains(st.Message(), "nexus endpoints table version mismatch"):
+		return "\n\nThe table of Nexus endpoints on the server was changed by another writer, which does not mean that this endpoint was changed. The server reloads the table within seconds. Try again."
+	}
+
+	return ""
+}
+
+// The server finds an endpoint by an ID in another letter case on read, but not on update or delete.
+func (m *NexusEndpointModel) endpointID() string {
+	if id, ok := canonicalUUID(m.Id.ValueString()); ok {
+		return id
+	}
+
+	return m.Id.ValueString()
 }
 
 func (m *NexusEndpointModel) endpointSpec() *nexusv1.EndpointSpec {
@@ -403,18 +445,25 @@ func nexusEndpointDescription(payload *commonv1.Payload) (types.String, diag.Dia
 		return types.StringNull(), diags
 	}
 
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		if utf8.Valid(raw) {
-			value = string(raw)
-		} else {
-			value = base64.StdEncoding.EncodeToString(raw)
-			diags.AddWarning(
-				"Binary Nexus Endpoint Description",
-				"The endpoint description is not text (it may be encrypted by a payload codec) and is returned base64-encoded.",
-			)
+	if encoding := string(payload.GetMetadata()["encoding"]); encoding == "" || encoding == "json/plain" {
+		var value *string
+		if err := json.Unmarshal(raw, &value); err == nil {
+			if value == nil {
+				return types.StringNull(), diags
+			}
+
+			return types.StringValue(*value), diags
 		}
 	}
 
-	return types.StringValue(value), diags
+	if utf8.Valid(raw) {
+		return types.StringValue(string(raw)), diags
+	}
+
+	diags.AddWarning(
+		"Binary Nexus Endpoint Description",
+		"The endpoint description is not text (it may be encrypted by a payload codec) and is returned base64-encoded.",
+	)
+
+	return types.StringValue(base64.StdEncoding.EncodeToString(raw)), diags
 }

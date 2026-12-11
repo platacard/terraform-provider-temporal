@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"go.temporal.io/api/operatorservice/v1"
 	"google.golang.org/grpc"
 )
@@ -34,6 +36,9 @@ func (d *NexusEndpointDataSource) Schema(ctx context.Context, req datasource.Sch
 			"name": schema.StringAttribute{
 				MarkdownDescription: "Endpoint name, unique within the cluster",
 				Required:            true,
+				Validators: []validator.String{
+					stringvalidator.LengthAtLeast(1),
+				},
 			},
 			"id": schema.StringAttribute{
 				MarkdownDescription: "Server-generated endpoint identifier",

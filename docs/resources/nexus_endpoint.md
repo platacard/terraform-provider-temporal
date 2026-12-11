@@ -39,7 +39,7 @@ resource "temporal_nexus_endpoint" "example_external" {
 
 ### Required
 
-- `name` (String) Endpoint name, unique within the cluster. Must start with a letter, end with a letter or a digit, and contain only letters, digits and hyphens. The endpoint is renamed in place, which breaks callers that reference the old name
+- `name` (String) Endpoint name, unique within the cluster. Must start with a letter, end with a letter or a digit, and contain only letters, digits and hyphens. The endpoint is renamed in place, which breaks callers that reference the old name. The server keeps the old name reserved until its matching service reloads the list of endpoints, for example after a restart, so a new endpoint cannot take the old name before that
 
 ### Optional
 

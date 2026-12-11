@@ -60,6 +60,34 @@ data "temporal_nexus_endpoint" "test" {
 	})
 }
 
+func TestAccNexusEndpointDataSource_EmptyName(t *testing.T) {
+	endpoint := testAccNexusEndpointExternalConfig(testAccNexusEndpointName(), "", "https://example.com/nexus")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
+		Steps: []resource.TestStep{
+			{
+				Config: endpoint + `
+data "temporal_nexus_endpoint" "test" {
+  name       = ""
+  depends_on = [temporal_nexus_endpoint.test]
+}
+`,
+				ExpectError: regexp.MustCompile("Invalid Attribute Value Length"),
+			},
+			{
+				Config: endpoint + `
+data "temporal_nexus_endpoint" "test" {
+  name = trimprefix(temporal_nexus_endpoint.test.id, temporal_nexus_endpoint.test.id)
+}
+`,
+				ExpectError: regexp.MustCompile("Invalid Attribute Value Length"),
+			},
+		},
+	})
+}
+
 func TestAccNexusEndpointDataSource_NotFound(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,

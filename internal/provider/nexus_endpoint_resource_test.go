@@ -162,6 +162,13 @@ func TestAccNexusEndpointResource_ExternalTarget(t *testing.T) {
 				),
 			},
 			{
+				Config: testAccNexusEndpointExternalConfig(name, `description = ""`, "HTTPS://example.com/nexus"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "external_target.url", "HTTPS://example.com/nexus"),
+					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "version", "3"),
+				),
+			},
+			{
 				Config: testAccNexusEndpointWorkerConfig(name, `description = ""`, "queue"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrWith("temporal_nexus_endpoint.test", "id", func(value string) error {
@@ -172,7 +179,7 @@ func TestAccNexusEndpointResource_ExternalTarget(t *testing.T) {
 					}),
 					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "worker_target.task_queue", "queue"),
 					resource.TestCheckNoResourceAttr("temporal_nexus_endpoint.test", "external_target.url"),
-					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "version", "3"),
+					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "version", "4"),
 				),
 			},
 		},
@@ -323,6 +330,44 @@ func TestAccNexusEndpointResource_ChangedBeforeApply(t *testing.T) {
 					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "worker_target.task_queue", "queue-two"),
 					resource.TestCheckResourceAttr("temporal_nexus_endpoint.test", "version", "3"),
 				),
+			},
+		},
+	})
+}
+
+func TestAccNexusEndpointResource_RenameToTakenName(t *testing.T) {
+	first := testAccNexusEndpointName()
+	second := testAccNexusEndpointName()
+	config := func(firstName string) string {
+		return providerConfig + fmt.Sprintf(`
+resource "temporal_nexus_endpoint" "first" {
+  name            = %q
+  external_target = { url = "https://example.com/first" }
+}
+
+resource "temporal_nexus_endpoint" "second" {
+  name            = %q
+  external_target = { url = "https://example.com/second" }
+}
+`, firstName, second)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckNexusEndpointDestroy(t),
+		Steps: []resource.TestStep{
+			{
+				Config: config(first),
+			},
+			{
+				Config:      config(second),
+				ExpectError: regexp.MustCompile(`is\s+already\s+used\s+by\s+endpoint`),
+			},
+			{
+				Config: config(first),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
 			},
 		},
 	})

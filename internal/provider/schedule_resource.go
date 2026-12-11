@@ -65,13 +65,14 @@ var ScheduleOverlapPolicy = map[string]enums.ScheduleOverlapPolicy{
 
 // ScheduleResourceModel defines the data schema for a Temporal schedule resource.
 type ScheduleResourceModel struct {
-	Namespace  types.String         `tfsdk:"namespace"`
-	ScheduleID types.String         `tfsdk:"schedule_id"`
-	Memo       types.Map            `tfsdk:"memo"`
-	Spec       *ScheduleSpecModel   `tfsdk:"spec"`
-	Action     *ScheduleActionModel `tfsdk:"action"`
-	State      *ScheduleStateModel  `tfsdk:"state"`
-	Policy     *SchedulePolicyModel `tfsdk:"policy_config"`
+	Namespace        types.String         `tfsdk:"namespace"`
+	ScheduleID       types.String         `tfsdk:"schedule_id"`
+	Memo             types.Map            `tfsdk:"memo"`
+	SearchAttributes types.Map            `tfsdk:"search_attributes"`
+	Spec             *ScheduleSpecModel   `tfsdk:"spec"`
+	Action           *ScheduleActionModel `tfsdk:"action"`
+	State            *ScheduleStateModel  `tfsdk:"state"`
+	Policy           *SchedulePolicyModel `tfsdk:"policy_config"`
 }
 
 // ScheduleSpecModel defines the schedule specification.
@@ -178,6 +179,22 @@ func (r *ScheduleResource) Schema(ctx context.Context, req resource.SchemaReques
 				},
 				PlanModifiers: []planmodifier.Map{
 					mapplanmodifier.RequiresReplace(),
+				},
+			},
+			"search_attributes": schema.MapAttribute{
+				MarkdownDescription: "Indexed attributes of the schedule, which can be used to filter schedules. " +
+					"Each value is the JSON encoding of the attribute value, for example `jsonencode(\"billing\")`, `jsonencode(42)` or `jsonencode([\"a\", \"b\"])`. " +
+					"The attributes have to be registered in the namespace, for example with `temporal_search_attribute`. " +
+					"When this argument is set, it is the complete set: attributes that are not listed are removed, and an empty map removes all of them. " +
+					"When it is not set, the search attributes of the schedule are left as they are, but they are not copied to the new schedule when the schedule is replaced",
+				ElementType: types.StringType,
+				Optional:    true,
+				Computed:    true,
+				Validators: []validator.Map{
+					mapvalidator.ValueStringsAre(searchAttributeValueValidator{}),
+				},
+				PlanModifiers: []planmodifier.Map{
+					mapplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"spec": schema.SingleNestedAttribute{
@@ -453,11 +470,21 @@ func (r *ScheduleResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
+	var searchAttributes *commonv1.SearchAttributes
+	if len(data.SearchAttributes.Elements()) > 0 {
+		searchAttributes, diags = convertToSearchAttributes(ctx, data.SearchAttributes)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
 	request := &workflowservice.CreateScheduleRequest{
-		RequestId:  u,
-		Namespace:  data.Namespace.ValueString(),
-		ScheduleId: data.ScheduleID.ValueString(),
-		Memo:       memo,
+		RequestId:        u,
+		Namespace:        data.Namespace.ValueString(),
+		ScheduleId:       data.ScheduleID.ValueString(),
+		Memo:             memo,
+		SearchAttributes: searchAttributes,
 		Schedule: &schedulev1.Schedule{
 			Spec:   scheduleSpec,
 			Action: scheduleAction,
@@ -484,6 +511,10 @@ func (r *ScheduleResource) Create(ctx context.Context, req resource.CreateReques
 		}
 		resp.Diagnostics.AddError("Request error", "Schedule creation failed: "+err.Error())
 		return
+	}
+
+	if data.SearchAttributes.IsUnknown() {
+		data.SearchAttributes = types.MapNull(types.StringType)
 	}
 
 	resp.Diagnostics.Append(rememberCompiledScheduleSpec(ctx, client, &data, resp.Private)...)
@@ -532,6 +563,11 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 		if resp.Diagnostics.HasError() {
 			return
 		}
+	}
+	data.SearchAttributes, diags = convertScheduleSearchAttributes(ctx, data.SearchAttributes, describeResp.GetSearchAttributes())
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 	if describeResp.Schedule != nil {
 		if describeResp.Schedule.Spec != nil {
@@ -610,10 +646,26 @@ func (r *ScheduleResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
+	var priorSearchAttributes types.Map
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("search_attributes"), &priorSearchAttributes)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	var searchAttributes *commonv1.SearchAttributes
+	if !data.SearchAttributes.Equal(priorSearchAttributes) {
+		searchAttributes, diags = convertToSearchAttributes(ctx, data.SearchAttributes)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+
 	request := &workflowservice.UpdateScheduleRequest{
-		RequestId:  u,
-		Namespace:  data.Namespace.ValueString(),
-		ScheduleId: data.ScheduleID.ValueString(),
+		RequestId:        u,
+		Namespace:        data.Namespace.ValueString(),
+		ScheduleId:       data.ScheduleID.ValueString(),
+		SearchAttributes: searchAttributes,
 		Schedule: &schedulev1.Schedule{
 			Spec:     scheduleSpec,
 			Action:   scheduleAction,
@@ -634,6 +686,16 @@ func (r *ScheduleResource) Update(ctx context.Context, req resource.UpdateReques
 			fmt.Sprintf("Could not update schedule %s: %s", data.ScheduleID.ValueString(), err.Error()),
 		)
 		return
+	}
+
+	if searchAttributes != nil {
+		if err := awaitScheduleSearchAttributes(ctx, client, &data, searchAttributes, scheduleSearchAttributesTimeout); err != nil {
+			resp.Diagnostics.AddError(
+				"Error Updating Schedule",
+				fmt.Sprintf("Schedule %s was updated, but its search attributes could not be confirmed: %s", data.ScheduleID.ValueString(), err.Error()),
+			)
+			return
+		}
 	}
 
 	resp.Diagnostics.Append(rememberCompiledScheduleSpec(ctx, client, &data, resp.Private)...)

@@ -13,10 +13,22 @@ Temporal Schedule resource for managing workflow schedules
 ## Example Usage
 
 ```terraform
+# Search attributes have to be registered in the namespace before a schedule can use them.
+resource "temporal_search_attribute" "team" {
+  namespace = "default"
+  name      = "Team"
+  type      = "Keyword"
+}
+
 # Manage an example schedule.
 resource "temporal_schedule" "daily_cleanup" {
   namespace   = "default"
   schedule_id = "daily-cleanup-task"
+
+  # Each value is the JSON encoding of the attribute value.
+  search_attributes = {
+    Team = jsonencode("platform")
+  }
 
   spec = {
     intervals = [{
@@ -56,6 +68,8 @@ resource "temporal_schedule" "daily_cleanup" {
       task_timeout      = "10s"
     }
   }
+
+  depends_on = [temporal_search_attribute.team]
 }
 ```
 
@@ -74,6 +88,7 @@ resource "temporal_schedule" "daily_cleanup" {
 ### Optional
 
 - `memo` (Map of String) Non-indexed key-value pairs for metadata. Values are written as JSON strings. A value of another JSON type, set outside Terraform, is read as its JSON text, and a binary value base64-encoded
+- `search_attributes` (Map of String) Indexed attributes of the schedule, which can be used to filter schedules. Each value is the JSON encoding of the attribute value, for example `jsonencode("billing")`, `jsonencode(42)` or `jsonencode(["a", "b"])`. The attributes have to be registered in the namespace, for example with `temporal_search_attribute`. When this argument is set, it is the complete set: attributes that are not listed are removed, and an empty map removes all of them. When it is not set, the search attributes of the schedule are left as they are, but they are not copied to the new schedule when the schedule is replaced
 
 <a id="nestedatt--action"></a>
 ### Nested Schema for `action`

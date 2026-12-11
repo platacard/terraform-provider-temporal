@@ -2,7 +2,10 @@ package provider_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"regexp"
 	"testing"
 	"time"
@@ -931,4 +934,386 @@ func testAccDeleteSchedule(ctx context.Context, client workflowservice.WorkflowS
 	defer cancel()
 	_, err := client.DeleteSchedule(ctx, &workflowservice.DeleteScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
 	return err
+}
+
+var testAccScheduleSearchAttributeTypes = []string{"Keyword", "Text", "Int", "Double", "Bool", "Datetime", "KeywordList"}
+
+func testAccScheduleSearchAttributesConfig(prefix, scheduleName, notes, schedule string) string {
+	config := providerConfig
+	dependsOn := ""
+	for _, attributeType := range testAccScheduleSearchAttributeTypes {
+		config += fmt.Sprintf(`
+resource "temporal_search_attribute" "%[2]s" {
+  namespace = "default"
+  name      = "%[1]s%[2]s"
+  type      = "%[2]s"
+}
+`, prefix, attributeType)
+		dependsOn += fmt.Sprintf("    temporal_search_attribute.%s,\n", attributeType)
+	}
+	if schedule == "" {
+		return config
+	}
+
+	return config + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+  %s
+
+  spec = {
+    cron_items = ["15 8 * * *"]
+  }
+
+  state = {
+    notes = %q
+  }
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-search-attributes"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+
+  depends_on = [
+%s  ]
+}
+`, scheduleName, schedule, notes, dependsOn)
+}
+
+func testAccScheduleSearchAttributes(client workflowservice.WorkflowServiceClient, scheduleName string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	describeResp, err := client.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+	if err != nil {
+		return nil, err
+	}
+
+	values := map[string]string{}
+	for name, payload := range describeResp.GetSearchAttributes().GetIndexedFields() {
+		values[name] = string(payload.GetData())
+	}
+
+	return values, nil
+}
+
+// The server may encode a value again on an update, so the values are compared as JSON, not as text.
+func testAccCheckScheduleSearchAttributes(client workflowservice.WorkflowServiceClient, scheduleName string, want map[string]string) resource.TestCheckFunc {
+	decode := func(values map[string]string) (map[string]any, error) {
+		decoded := map[string]any{}
+		for name, value := range values {
+			var v any
+			if err := json.Unmarshal([]byte(value), &v); err != nil {
+				return nil, fmt.Errorf("search attribute %s: %w", name, err)
+			}
+			decoded[name] = v
+		}
+
+		return decoded, nil
+	}
+
+	return func(*terraform.State) error {
+		got, err := testAccScheduleSearchAttributes(client, scheduleName)
+		if err != nil {
+			return err
+		}
+		gotValues, err := decode(got)
+		if err != nil {
+			return err
+		}
+		wantValues, err := decode(want)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(gotValues, wantValues) {
+			return fmt.Errorf("search attributes on the server: got %v, want %v", got, want)
+		}
+
+		return nil
+	}
+}
+
+func testAccJSONPayload(data string) *commonv1.Payload {
+	return &commonv1.Payload{
+		Metadata: map[string][]byte{"encoding": []byte("json/plain")},
+		Data:     []byte(data),
+	}
+}
+
+func TestAccScheduleResource_SearchAttributes(t *testing.T) {
+	prefix := "TfAcc" + acctest.RandStringFromCharSet(6, acctest.CharSetAlpha)
+	scheduleName := "provider-test-sa-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+	keyword, number, boolean, list := prefix+"Keyword", prefix+"Int", prefix+"Bool", prefix+"KeywordList"
+	text, double, datetime := prefix+"Text", prefix+"Double", prefix+"Datetime"
+
+	initialSearchAttributes := fmt.Sprintf(`
+  search_attributes = {
+    %s = jsonencode("billing")
+    %s = jsonencode("monthly report")
+    %s = 42
+    %s = 1.5
+    %s = true
+    %s = jsonencode("2030-01-01T00:00:00Z")
+    %s = "[ \"a\",  \"b\" ]"
+  }`, keyword, text, number, double, boolean, datetime, list)
+	initial := testAccScheduleSearchAttributesConfig(prefix, scheduleName, "", initialSearchAttributes)
+	initialValues := map[string]string{
+		keyword:  `"billing"`,
+		text:     `"monthly report"`,
+		number:   `42`,
+		double:   `1.5`,
+		boolean:  `true`,
+		datetime: `"2030-01-01T00:00:00Z"`,
+		list:     `[ "a",  "b" ]`,
+	}
+	changed := testAccScheduleSearchAttributesConfig(prefix, scheduleName, "updated", fmt.Sprintf(`
+  search_attributes = {
+    %s = "\"a<b\""
+    %s = 42
+    %s = "1.50"
+    %s = "[ \"c\",  \"d\" ]"
+  }`, keyword, number, double, list))
+	changedValues := map[string]string{keyword: `"a<b"`, number: `42`, double: `1.50`, list: `[ "c",  "d" ]`}
+	updated := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction("temporal_schedule.test", plancheck.ResourceActionUpdate),
+		},
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: initial,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes.%", "7"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+keyword, `"billing"`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+text, `"monthly report"`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+number, `42`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+double, `1.5`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+boolean, `true`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+datetime, `"2030-01-01T00:00:00Z"`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+list, `[ "a",  "b" ]`),
+					testAccCheckScheduleSearchAttributes(client, scheduleName, initialValues),
+				),
+			},
+			{
+				Config:           testAccScheduleSearchAttributesConfig(prefix, scheduleName, "updated", initialSearchAttributes),
+				ConfigPlanChecks: updated,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "state.notes", "updated"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes.%", "7"),
+					func(*terraform.State) error {
+						got, err := testAccScheduleSearchAttributes(client, scheduleName)
+						if err != nil {
+							return err
+						}
+						if !maps.Equal(got, initialValues) {
+							return fmt.Errorf("an update of another attribute changed the search attributes: got %v, want %v", got, initialValues)
+						}
+
+						return nil
+					},
+				),
+			},
+			{
+				Config:           changed,
+				ConfigPlanChecks: updated,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes.%", "4"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+keyword, `"a<b"`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+double, `1.50`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+list, `[ "c",  "d" ]`),
+					resource.TestCheckNoResourceAttr("temporal_schedule.test", "search_attributes."+boolean),
+					testAccCheckScheduleSearchAttributes(client, scheduleName, changedValues),
+				),
+			},
+			{
+				PreConfig: func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					describeResp, err := client.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = client.UpdateSchedule(ctx, &workflowservice.UpdateScheduleRequest{
+						Namespace:  "default",
+						ScheduleId: scheduleName,
+						Schedule:   describeResp.GetSchedule(),
+						SearchAttributes: &commonv1.SearchAttributes{IndexedFields: map[string]*commonv1.Payload{
+							keyword: testAccJSONPayload(`"outside"`),
+						}},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					for {
+						got, err := testAccScheduleSearchAttributes(client, scheduleName)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if maps.Equal(got, map[string]string{keyword: `"outside"`}) {
+							return
+						}
+						select {
+						case <-ctx.Done():
+							t.Fatalf("the change made outside Terraform is not visible: %v", got)
+						case <-time.After(100 * time.Millisecond):
+						}
+					}
+				},
+				Config:           changed,
+				ConfigPlanChecks: updated,
+				Check:            testAccCheckScheduleSearchAttributes(client, scheduleName, changedValues),
+			},
+			{
+				Config: testAccScheduleSearchAttributesConfig(prefix, scheduleName, "updated", " "),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes.%", "4"),
+					testAccCheckScheduleSearchAttributes(client, scheduleName, changedValues),
+				),
+			},
+			{
+				Config:           testAccScheduleSearchAttributesConfig(prefix, scheduleName, "updated", "search_attributes = {}"),
+				ConfigPlanChecks: updated,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes.%", "0"),
+					testAccCheckScheduleSearchAttributes(client, scheduleName, map[string]string{}),
+				),
+			},
+			{
+				Config: testAccScheduleSearchAttributesConfig(prefix, scheduleName, "updated", "search_attributes = {}"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+func TestAccScheduleResource_SearchAttributesSetOutsideTerraform(t *testing.T) {
+	prefix := "TfAcc" + acctest.RandStringFromCharSet(6, acctest.CharSetAlpha)
+	scheduleName := "provider-test-sa-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+	keyword, number := prefix+"Keyword", prefix+"Int"
+	values := map[string]string{keyword: `"billing"`, number: `7`}
+	config := testAccScheduleSearchAttributesConfig(prefix, scheduleName, "", " ")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccScheduleSearchAttributesConfig(prefix, scheduleName, "", ""),
+			},
+			{
+				PreConfig: func() {
+					testAccCreateSchedule(t, &workflowservice.CreateScheduleRequest{
+						Namespace:  "default",
+						ScheduleId: scheduleName,
+						SearchAttributes: &commonv1.SearchAttributes{IndexedFields: map[string]*commonv1.Payload{
+							keyword: testAccJSONPayload(`"billing"`),
+							number:  testAccJSONPayload(`7`),
+						}},
+						Schedule: &schedulev1.Schedule{
+							Spec: &schedulev1.ScheduleSpec{CronString: []string{"15 8 * * *"}},
+							Action: &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{
+								StartWorkflow: &workflowv1.NewWorkflowExecutionInfo{
+									WorkflowId:   "test-workflow-search-attributes",
+									WorkflowType: &commonv1.WorkflowType{Name: "TestWorkflow"},
+									TaskQueue:    &taskqueuev1.TaskQueue{Name: "test-queue"},
+								},
+							}},
+						},
+					})
+				},
+				Config:             config,
+				ResourceName:       "temporal_schedule.test",
+				ImportState:        true,
+				ImportStateId:      "default:" + scheduleName,
+				ImportStatePersist: true,
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("temporal_schedule.test", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes.%", "2"),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+keyword, `"billing"`),
+					resource.TestCheckResourceAttr("temporal_schedule.test", "search_attributes."+number, `7`),
+					testAccCheckScheduleSearchAttributes(client, scheduleName, values),
+				),
+			},
+			{
+				Config: testAccScheduleSearchAttributesConfig(prefix, scheduleName, "", `memo = { owner = "terraform" }`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("temporal_schedule.test", plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("temporal_schedule.test", "search_attributes.%"),
+					testAccCheckScheduleSearchAttributes(client, scheduleName, map[string]string{}),
+				),
+			},
+		},
+	})
+}
+
+func TestAccScheduleResource_InvalidSearchAttributes(t *testing.T) {
+	cases := map[string]string{
+		"text that is not JSON": `"billing"`,
+		"JSON null":             `jsonencode(null)`,
+		"empty list":            `jsonencode([])`,
+		"object":                `jsonencode({ a = 1 })`,
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config: providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "provider-test-sa-invalid"
+
+  search_attributes = {
+    Team = %s
+  }
+
+  spec = {
+    cron_items = ["15 8 * * *"]
+  }
+
+  state = {}
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-search-attributes"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+}
+`, value),
+						PlanOnly:    true,
+						ExpectError: regexp.MustCompile("Invalid Search Attribute Value"),
+					},
+				},
+			})
+		})
+	}
 }

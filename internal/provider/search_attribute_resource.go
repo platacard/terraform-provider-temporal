@@ -19,6 +19,8 @@ import (
 	"go.temporal.io/api/operatorservice/v1"
 	"go.temporal.io/api/serviceerror"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 var (
@@ -292,11 +294,7 @@ func (r *SearchAttributeResource) Delete(ctx context.Context, req resource.Delet
 		})
 	})
 
-	if deleteErr != nil {
-		if _, ok := deleteErr.(*serviceerror.NotFound); ok {
-			resp.Diagnostics.AddError("Request error", "Search attribute not found: "+deleteErr.Error())
-			return
-		}
+	if deleteErr != nil && status.Code(deleteErr) != codes.NotFound {
 		resp.Diagnostics.AddError("Request error", "Unable to delete search attribute "+deleteErr.Error())
 		return
 	}

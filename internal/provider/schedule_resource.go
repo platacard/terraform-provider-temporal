@@ -22,7 +22,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -474,7 +473,7 @@ func (r *ScheduleResource) Create(ctx context.Context, req resource.CreateReques
 
 	_, err = client.CreateSchedule(ctx, request)
 	if err != nil {
-		if _, ok := err.(*serviceerror.AlreadyExists); ok {
+		if status.Code(err) == codes.AlreadyExists {
 			resp.Diagnostics.AddError(
 				"Schedule Already Exists",
 				fmt.Sprintf("A schedule with ID %s already exists in namespace %s: %s",
@@ -526,12 +525,10 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 		)
 		return
 	}
-	if describeResp.Memo != nil {
-		data.Memo, diags = convertMemo(ctx, describeResp.GetMemo())
-		resp.Diagnostics.Append(diags...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
+	data.Memo, diags = convertMemo(ctx, describeResp.GetMemo())
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
 	if describeResp.Schedule != nil {
 		if describeResp.Schedule.Spec != nil {

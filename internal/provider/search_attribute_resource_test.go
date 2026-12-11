@@ -1,11 +1,16 @@
 package provider_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"go.temporal.io/api/operatorservice/v1"
 )
 
 // Replace these to test importing a custom search attribute created outside of terrafrom.
@@ -134,6 +139,42 @@ func TestAccSearchAttributeResource_Multiple(t *testing.T) {
 			{
 				Config: providerConfig,
 				Check:  testAccCheckExampleResourceDestroy,
+			},
+		},
+	})
+}
+
+func TestAccSearchAttributeResource_DestroyAlreadyDeleted(t *testing.T) {
+	name := "TfAcc" + acctest.RandStringFromCharSet(8, acctest.CharSetAlpha)
+	conn := testAccTemporalConn(t)
+	config := providerConfig + fmt.Sprintf(`
+resource "temporal_search_attribute" "test" {
+  namespace = "default"
+  name      = "%s"
+  type      = "Keyword"
+}
+`, name)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				Config:  config,
+				Destroy: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{testAccBeforeApply(func(ctx context.Context) error {
+						ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+						defer cancel()
+						_, err := operatorservice.NewOperatorServiceClient(conn).RemoveSearchAttributes(ctx, &operatorservice.RemoveSearchAttributesRequest{
+							Namespace:        "default",
+							SearchAttributes: []string{name},
+						})
+						return err
+					})},
+				},
 			},
 		},
 	})

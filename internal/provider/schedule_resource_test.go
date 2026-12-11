@@ -926,6 +926,147 @@ resource "temporal_schedule" "test" {
 	})
 }
 
+func TestAccScheduleResource_AlreadyExists(t *testing.T) {
+	scheduleName := "provider-test-exists-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	config := providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+
+  spec = {
+    cron_items = ["15 8 * * *"]
+  }
+
+  state = {}
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-exists"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+}
+`, scheduleName)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					testAccCreateSchedule(t, &workflowservice.CreateScheduleRequest{
+						Namespace:  "default",
+						ScheduleId: scheduleName,
+						Schedule: &schedulev1.Schedule{
+							Spec: &schedulev1.ScheduleSpec{CronString: []string{"15 8 * * *"}},
+							Action: &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{
+								StartWorkflow: &workflowv1.NewWorkflowExecutionInfo{
+									WorkflowId:   "test-workflow-exists",
+									WorkflowType: &commonv1.WorkflowType{Name: "TestWorkflow"},
+									TaskQueue:    &taskqueuev1.TaskQueue{Name: "test-queue"},
+								},
+							}},
+						},
+					})
+				},
+				Config:      config,
+				ExpectError: regexp.MustCompile(`A\s+schedule\s+with\s+ID\s+` + scheduleName + `\s+already\s+exists\s+in\s+namespace\s+default`),
+			},
+		},
+	})
+}
+
+func TestAccScheduleResource_MemoRemovedOutsideTerraform(t *testing.T) {
+	scheduleName := "provider-test-memo-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	client := workflowservice.NewWorkflowServiceClient(testAccTemporalConn(t))
+	config := providerConfig + fmt.Sprintf(`
+resource "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+
+  memo = {
+    owner = "terraform"
+  }
+
+  spec = {
+    cron_items = ["15 8 * * *"]
+  }
+
+  state = {}
+
+  policy_config = {}
+
+  action = {
+    workflow = {
+      workflow_id   = "test-workflow-memo"
+      workflow_type = "TestWorkflow"
+      task_queue    = "test-queue"
+    }
+  }
+}
+`, scheduleName)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check:  resource.TestCheckResourceAttr("temporal_schedule.test", "memo.owner", "terraform"),
+			},
+			{
+				PreConfig: func() {
+					if err := testAccDeleteSchedule(context.Background(), client, scheduleName); err != nil {
+						t.Fatal(err)
+					}
+					testAccCreateSchedule(t, &workflowservice.CreateScheduleRequest{
+						Namespace:  "default",
+						ScheduleId: scheduleName,
+						Schedule: &schedulev1.Schedule{
+							Spec: &schedulev1.ScheduleSpec{CronString: []string{"15 8 * * *"}},
+							Action: &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{
+								StartWorkflow: &workflowv1.NewWorkflowExecutionInfo{
+									WorkflowId:   "test-workflow-memo",
+									WorkflowType: &commonv1.WorkflowType{Name: "TestWorkflow"},
+									TaskQueue:    &taskqueuev1.TaskQueue{Name: "test-queue"},
+								},
+							}},
+						},
+					})
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              resource.TestCheckNoResourceAttr("temporal_schedule.test", "memo.%"),
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("temporal_schedule.test", plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("temporal_schedule.test", "memo.owner", "terraform"),
+					func(*terraform.State) error {
+						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						defer cancel()
+						describeResp, err := client.DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{Namespace: "default", ScheduleId: scheduleName})
+						if err != nil {
+							return err
+						}
+						if got := string(describeResp.GetMemo().GetFields()["owner"].GetData()); got != `"terraform"` {
+							return fmt.Errorf("the memo was not restored on the server: got %q", got)
+						}
+
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
 func testAccDeleteSchedule(ctx context.Context, client workflowservice.WorkflowServiceClient, scheduleName string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

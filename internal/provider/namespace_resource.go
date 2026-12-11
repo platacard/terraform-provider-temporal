@@ -26,7 +26,6 @@ import (
 	"go.temporal.io/api/namespace/v1"
 	"go.temporal.io/api/operatorservice/v1"
 	"go.temporal.io/api/replication/v1"
-	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"google.golang.org/grpc"
 )
@@ -236,7 +235,7 @@ func (r *NamespaceResource) Create(ctx context.Context, req resource.CreateReque
 
 	_, err := client.RegisterNamespace(ctx, request)
 	if err != nil {
-		if _, ok := err.(*serviceerror.NamespaceAlreadyExists); !ok {
+		if status.Code(err) != codes.AlreadyExists {
 			resp.Diagnostics.AddError("Request error", "namespace registration failed: "+err.Error())
 			return
 		}
@@ -398,7 +397,7 @@ func (r *NamespaceResource) Update(ctx context.Context, req resource.UpdateReque
 
 	_, err = client.UpdateNamespace(ctx, request)
 	if err != nil {
-		if _, ok := err.(*serviceerror.NamespaceAlreadyExists); !ok {
+		if status.Code(err) != codes.AlreadyExists {
 			resp.Diagnostics.AddError("Request error", "namespace registration failed: "+err.Error())
 			return
 		} else {
@@ -417,7 +416,7 @@ func (r *NamespaceResource) Update(ctx context.Context, req resource.UpdateReque
 		}
 		_, err = client.UpdateNamespace(ctx, newRequest)
 		if err != nil {
-			if _, ok := err.(*serviceerror.NamespaceAlreadyExists); !ok {
+			if status.Code(err) != codes.AlreadyExists {
 				resp.Diagnostics.AddError("Request error", "namespace registration failed: "+err.Error())
 				return
 			}

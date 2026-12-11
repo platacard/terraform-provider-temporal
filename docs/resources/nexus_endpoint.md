@@ -51,7 +51,7 @@ resource "temporal_nexus_endpoint" "example_external" {
 
 - `id` (String) Server-generated endpoint identifier
 - `url_prefix` (String) Server URL path prefix for invoking operations on this endpoint. It does not change when the endpoint is renamed
-- `version` (Number) Data version of the endpoint, incremented by the server on every update. Updates fail when the endpoint was changed outside Terraform after the last refresh
+- `version` (Number) Data version of the endpoint, incremented by the server on every update. Updates fail when the endpoint was changed after this value was read
 
 <a id="nestedatt--external_target"></a>
 ### Nested Schema for `external_target`

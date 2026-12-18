@@ -2,12 +2,16 @@ package provider
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
 	"fmt"
 
 	"github.com/hashicorp/go-uuid"
+	"github.com/hashicorp/terraform-plugin-framework-validators/float64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -110,13 +114,28 @@ type ScheduleActionModel struct {
 
 // WorkflowActionModel defines the workflow action.
 type WorkflowActionModel struct {
-	WorkflowID       types.String `tfsdk:"workflow_id"`
-	WorkflowType     types.String `tfsdk:"workflow_type"`
-	TaskQueue        types.String `tfsdk:"task_queue"`
-	Input            types.String `tfsdk:"input"`
-	ExecutionTimeout types.String `tfsdk:"execution_timeout"`
-	RunTimeout       types.String `tfsdk:"run_timeout"`
-	TaskTimeout      types.String `tfsdk:"task_timeout"`
+	WorkflowID       types.String      `tfsdk:"workflow_id"`
+	WorkflowType     types.String      `tfsdk:"workflow_type"`
+	TaskQueue        types.String      `tfsdk:"task_queue"`
+	Input            types.String      `tfsdk:"input"`
+	Inputs           types.List        `tfsdk:"inputs"`
+	ExecutionTimeout types.String      `tfsdk:"execution_timeout"`
+	RunTimeout       types.String      `tfsdk:"run_timeout"`
+	TaskTimeout      types.String      `tfsdk:"task_timeout"`
+	RetryPolicy      *RetryPolicyModel `tfsdk:"retry_policy"`
+	Memo             types.Map         `tfsdk:"memo"`
+	SearchAttributes types.Map         `tfsdk:"search_attributes"`
+	StaticSummary    types.String      `tfsdk:"static_summary"`
+	StaticDetails    types.String      `tfsdk:"static_details"`
+}
+
+// RetryPolicyModel defines how the workflow is retried.
+type RetryPolicyModel struct {
+	InitialInterval        types.String  `tfsdk:"initial_interval"`
+	BackoffCoefficient     types.Float64 `tfsdk:"backoff_coefficient"`
+	MaximumInterval        types.String  `tfsdk:"maximum_interval"`
+	MaximumAttempts        types.Int64   `tfsdk:"maximum_attempts"`
+	NonRetryableErrorTypes types.List    `tfsdk:"non_retryable_error_types"`
 }
 
 // ScheduleStateModel defines the state of a schedule.
@@ -321,8 +340,20 @@ func (r *ScheduleResource) Schema(ctx context.Context, req resource.SchemaReques
 								Required:            true,
 							},
 							"input": schema.StringAttribute{
-								MarkdownDescription: "Workflow input (JSON), passed to the workflow as a single argument. When a schedule is read, input that is not text is base64-encoded, and only the first argument is read if the schedule has several",
-								Optional:            true,
+								MarkdownDescription: "Workflow input (JSON), passed to the workflow as a single argument. When a schedule is read, input that is not text is base64-encoded, and only the first argument is read if the schedule has several. " +
+									"For a workflow with several arguments use `inputs`",
+								Optional: true,
+							},
+							"inputs": schema.ListAttribute{
+								MarkdownDescription: "Workflow arguments, in order, each one as JSON, for example `[jsonencode(\"acct-1\"), jsonencode(42)]`. " +
+									"Cannot be set together with `input`. When a schedule is read, an argument that is not text is base64-encoded",
+								ElementType: types.StringType,
+								Optional:    true,
+								Validators: []validator.List{
+									listvalidator.SizeAtLeast(1),
+									listvalidator.ConflictsWith(path.MatchRelative().AtParent().AtName("input")),
+									listvalidator.ValueStringsAre(jsonValueValidator{}),
+								},
 							},
 							"execution_timeout": schema.StringAttribute{
 								MarkdownDescription: "Execution timeout",
@@ -334,6 +365,83 @@ func (r *ScheduleResource) Schema(ctx context.Context, req resource.SchemaReques
 							},
 							"task_timeout": schema.StringAttribute{
 								MarkdownDescription: "Task timeout",
+								Optional:            true,
+							},
+							"retry_policy": schema.SingleNestedAttribute{
+								MarkdownDescription: "How a failed workflow is retried. Without it the workflow is not retried. " +
+									"The server fills in its defaults for the arguments that are not set when it starts the workflow",
+								Optional: true,
+								Validators: []validator.Object{
+									retryPolicyValidator{},
+								},
+								Attributes: map[string]schema.Attribute{
+									"initial_interval": schema.StringAttribute{
+										MarkdownDescription: "Wait before the first retry (e.g., '1s')",
+										Optional:            true,
+										Validators: []validator.String{
+											positiveDurationValidator{},
+										},
+									},
+									"backoff_coefficient": schema.Float64Attribute{
+										MarkdownDescription: "Factor by which the wait grows after each retry. At least 1",
+										Optional:            true,
+										Validators: []validator.Float64{
+											float64validator.AtLeast(1),
+										},
+									},
+									"maximum_interval": schema.StringAttribute{
+										MarkdownDescription: "Longest wait between retries (e.g., '100s'). Not less than `initial_interval`. " +
+											"When `initial_interval` is not set, the server compares it with its own default for that, normally 1s",
+										Optional: true,
+										Validators: []validator.String{
+											positiveDurationValidator{},
+										},
+									},
+									"maximum_attempts": schema.Int64Attribute{
+										MarkdownDescription: "Number of attempts, the first one included, so `1` means no retries. Without it the number is not limited",
+										Optional:            true,
+										Validators: []validator.Int64{
+											int64validator.Between(1, math.MaxInt32),
+										},
+									},
+									"non_retryable_error_types": schema.ListAttribute{
+										MarkdownDescription: "Types of application errors after which the workflow is not retried",
+										ElementType:         types.StringType,
+										Optional:            true,
+										Validators: []validator.List{
+											listvalidator.SizeAtLeast(1),
+											listvalidator.NoNullValues(),
+										},
+									},
+								},
+							},
+							"memo": schema.MapAttribute{
+								MarkdownDescription: "Non-indexed key-value pairs for the workflows that the schedule starts. " +
+									"Unlike `memo` of the schedule, a value can be of any JSON type, so each value is given as its JSON encoding, for example `jsonencode(\"billing\")` or `jsonencode({ team = \"payments\" })`",
+								ElementType: types.StringType,
+								Optional:    true,
+								Validators: []validator.Map{
+									mapvalidator.SizeAtLeast(1),
+									mapvalidator.ValueStringsAre(jsonValueValidator{}),
+								},
+							},
+							"search_attributes": schema.MapAttribute{
+								MarkdownDescription: "Indexed attributes for the workflows that the schedule starts. " +
+									"Each value is the JSON encoding of the attribute value, for example `jsonencode(\"billing\")`, `jsonencode(42)` or `jsonencode([\"a\", \"b\"])`. " +
+									"The attributes have to be registered in the namespace, for example with `temporal_search_attribute`",
+								ElementType: types.StringType,
+								Optional:    true,
+								Validators: []validator.Map{
+									mapvalidator.SizeAtLeast(1),
+									mapvalidator.ValueStringsAre(searchAttributeValueValidator{storedAsSent: true}),
+								},
+							},
+							"static_summary": schema.StringAttribute{
+								MarkdownDescription: "Short description of the workflows that the schedule starts, meant for user interfaces. A single line, which can be Markdown",
+								Optional:            true,
+							},
+							"static_details": schema.StringAttribute{
+								MarkdownDescription: "Longer description of the workflows that the schedule starts, meant for user interfaces. It can be Markdown and have several lines",
 								Optional:            true,
 							},
 						},
@@ -447,7 +555,7 @@ func (r *ScheduleResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	scheduleAction, diags := convertToScheduleAction(data.Action)
+	scheduleAction, diags := convertToScheduleAction(ctx, data.Action)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -584,6 +692,7 @@ func (r *ScheduleResource) Read(ctx context.Context, req resource.ReadRequest, r
 		if describeResp.Schedule.Action != nil {
 			data.Action, diags = convertScheduleAction(describeResp.Schedule.Action, false)
 			resp.Diagnostics.Append(diags...)
+			resp.Diagnostics.Append(chooseWorkflowInputAttribute(priorAction, data.Action)...)
 			keepScheduleActionSpelling(priorAction, data.Action)
 		}
 
@@ -627,7 +736,7 @@ func (r *ScheduleResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 
-	scheduleAction, diags := convertToScheduleAction(data.Action)
+	scheduleAction, diags := convertToScheduleAction(ctx, data.Action)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -863,6 +972,11 @@ func keepScheduleActionSpelling(prior, current *ScheduleActionModel) {
 	current.Workflow.ExecutionTimeout = keepDurationSpelling(prior.Workflow.ExecutionTimeout, current.Workflow.ExecutionTimeout)
 	current.Workflow.RunTimeout = keepDurationSpelling(prior.Workflow.RunTimeout, current.Workflow.RunTimeout)
 	current.Workflow.TaskTimeout = keepDurationSpelling(prior.Workflow.TaskTimeout, current.Workflow.TaskTimeout)
+
+	if prior.Workflow.RetryPolicy != nil && current.Workflow.RetryPolicy != nil {
+		current.Workflow.RetryPolicy.InitialInterval = keepDurationSpelling(prior.Workflow.RetryPolicy.InitialInterval, current.Workflow.RetryPolicy.InitialInterval)
+		current.Workflow.RetryPolicy.MaximumInterval = keepDurationSpelling(prior.Workflow.RetryPolicy.MaximumInterval, current.Workflow.RetryPolicy.MaximumInterval)
+	}
 }
 
 func keepDurationSpelling(prior, current types.String) types.String {
@@ -900,7 +1014,7 @@ func keepTimeSpelling(prior, current types.String) types.String {
 }
 
 // Helper funcs.
-func convertToScheduleAction(actionModel *ScheduleActionModel) (*schedulev1.ScheduleAction, diag.Diagnostics) {
+func convertToScheduleAction(ctx context.Context, actionModel *ScheduleActionModel) (*schedulev1.ScheduleAction, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
 	if actionModel == nil || actionModel.Workflow == nil {
@@ -971,6 +1085,8 @@ func convertToScheduleAction(actionModel *ScheduleActionModel) (*schedulev1.Sche
 		}
 		workflowAction.WorkflowTaskTimeout = durationpb.New(taskTimeout)
 	}
+
+	diags.Append(setWorkflowActionOptions(ctx, actionModel.Workflow, workflowAction)...)
 
 	action.Action = &schedulev1.ScheduleAction_StartWorkflow{
 		StartWorkflow: workflowAction,
@@ -1199,26 +1315,7 @@ func convertScheduleAction(action *schedulev1.ScheduleAction, readOnly bool) (*S
 			tfWorkflow.WorkflowType = types.StringValue(workflowAction.WorkflowType.Name)
 		}
 
-		if payloads := workflowAction.GetInput().GetPayloads(); len(payloads) > 0 {
-			input, binary := payloadText(payloads[0])
-			tfWorkflow.Input = types.StringValue(input)
-
-			if binary {
-				diags.AddWarning(
-					"Binary Workflow Input",
-					fmt.Sprintf("The input of workflow %s is not text (it may be encrypted by a payload codec or encoded as protobuf). action.workflow.input holds it base64-encoded.", workflowAction.WorkflowId),
-				)
-			}
-			if len(payloads) > 1 {
-				detail := fmt.Sprintf("The schedule starts workflow %s with %d arguments. action.workflow.input holds only the first one", workflowAction.WorkflowId, len(payloads))
-				if readOnly {
-					detail += ", the others are left out."
-				} else {
-					detail += ". Updating the schedule with this provider replaces all arguments with that single input."
-				}
-				diags.AddWarning("Multiple Workflow Arguments", detail)
-			}
-		}
+		diags.Append(readWorkflowActionInputs(workflowAction, tfWorkflow, readOnly)...)
 
 		if workflowAction.WorkflowExecutionTimeout != nil {
 			tfWorkflow.ExecutionTimeout = types.StringValue(formatDurationCanonical(workflowAction.WorkflowExecutionTimeout))
@@ -1229,6 +1326,8 @@ func convertScheduleAction(action *schedulev1.ScheduleAction, readOnly bool) (*S
 		if workflowAction.WorkflowTaskTimeout != nil {
 			tfWorkflow.TaskTimeout = types.StringValue(formatDurationCanonical(workflowAction.WorkflowTaskTimeout))
 		}
+
+		diags.Append(readWorkflowActionOptions(workflowAction, tfWorkflow, readOnly)...)
 
 		tfAction.Workflow = tfWorkflow
 	}

@@ -54,12 +54,30 @@ Read-Only:
 Read-Only:
 
 - `execution_timeout` (String) Execution timeout
-- `input` (String) Workflow input (JSON). Only the first argument is returned when the workflow is started with several, and input that is not text is base64-encoded. Both cases are reported with a warning
+- `input` (String) Workflow input (JSON): the first argument when the workflow is started with several, all of which are in `inputs`. Input that is not text is base64-encoded, which is reported with a warning
+- `inputs` (List of String) All workflow arguments, in order, each one as JSON. An argument that is not text is base64-encoded, which is reported with a warning. Empty when the workflow is started without arguments
+- `memo` (Map of String) Non-indexed key-value pairs for the workflows that the schedule starts. Each value is the JSON encoding of the memo value. A value that is not text is base64-encoded, which is reported with a warning
+- `retry_policy` (Attributes) How a failed workflow is retried. Null when the workflow is not retried. An argument that is null is left to the server default (see [below for nested schema](#nestedatt--action--workflow--retry_policy))
 - `run_timeout` (String) Run timeout
+- `search_attributes` (Map of String) Indexed attributes for the workflows that the schedule starts. Each value is the JSON encoding of the attribute value
+- `static_details` (String) Longer description of the workflows that the schedule starts
+- `static_summary` (String) Short description of the workflows that the schedule starts
 - `task_queue` (String) Task Queue
 - `task_timeout` (String) Task timeout
 - `workflow_id` (String) Workflow ID
 - `workflow_type` (String) Workflow Type
+
+<a id="nestedatt--action--workflow--retry_policy"></a>
+### Nested Schema for `action.workflow.retry_policy`
+
+Read-Only:
+
+- `backoff_coefficient` (Number) Factor by which the wait grows after each retry
+- `initial_interval` (String) Wait before the first retry
+- `maximum_attempts` (Number) Number of attempts, the first one included. Null when the number is not limited
+- `maximum_interval` (String) Longest wait between retries
+- `non_retryable_error_types` (List of String) Types of application errors after which the workflow is not retried
+
 
 
 

@@ -66,6 +66,27 @@ resource "temporal_schedule" "daily_cleanup" {
       execution_timeout = "1h"
       run_timeout       = "30m"
       task_timeout      = "10s"
+
+      retry_policy = {
+        initial_interval          = "10s"
+        backoff_coefficient       = 2
+        maximum_interval          = "5m"
+        maximum_attempts          = 5
+        non_retryable_error_types = ["InvalidArgument"]
+      }
+
+      # Memo and search attributes of the workflows that the schedule starts.
+      # Each value is the JSON encoding of the value.
+      memo = {
+        owner = jsonencode("platform-team")
+      }
+
+      search_attributes = {
+        Team = jsonencode("platform")
+      }
+
+      static_summary = "Daily cleanup"
+      static_details = "Removes data that is older than the retention period."
     }
   }
 
@@ -109,9 +130,27 @@ Required:
 Optional:
 
 - `execution_timeout` (String) Execution timeout
-- `input` (String) Workflow input (JSON), passed to the workflow as a single argument. When a schedule is read, input that is not text is base64-encoded, and only the first argument is read if the schedule has several
+- `input` (String) Workflow input (JSON), passed to the workflow as a single argument. When a schedule is read, input that is not text is base64-encoded, and only the first argument is read if the schedule has several. For a workflow with several arguments use `inputs`
+- `inputs` (List of String) Workflow arguments, in order, each one as JSON, for example `[jsonencode("acct-1"), jsonencode(42)]`. Cannot be set together with `input`. When a schedule is read, an argument that is not text is base64-encoded
+- `memo` (Map of String) Non-indexed key-value pairs for the workflows that the schedule starts. Unlike `memo` of the schedule, a value can be of any JSON type, so each value is given as its JSON encoding, for example `jsonencode("billing")` or `jsonencode({ team = "payments" })`
+- `retry_policy` (Attributes) How a failed workflow is retried. Without it the workflow is not retried. The server fills in its defaults for the arguments that are not set when it starts the workflow (see [below for nested schema](#nestedatt--action--workflow--retry_policy))
 - `run_timeout` (String) Run timeout
+- `search_attributes` (Map of String) Indexed attributes for the workflows that the schedule starts. Each value is the JSON encoding of the attribute value, for example `jsonencode("billing")`, `jsonencode(42)` or `jsonencode(["a", "b"])`. The attributes have to be registered in the namespace, for example with `temporal_search_attribute`
+- `static_details` (String) Longer description of the workflows that the schedule starts, meant for user interfaces. It can be Markdown and have several lines
+- `static_summary` (String) Short description of the workflows that the schedule starts, meant for user interfaces. A single line, which can be Markdown
 - `task_timeout` (String) Task timeout
+
+<a id="nestedatt--action--workflow--retry_policy"></a>
+### Nested Schema for `action.workflow.retry_policy`
+
+Optional:
+
+- `backoff_coefficient` (Number) Factor by which the wait grows after each retry. At least 1
+- `initial_interval` (String) Wait before the first retry (e.g., '1s')
+- `maximum_attempts` (Number) Number of attempts, the first one included, so `1` means no retries. Without it the number is not limited
+- `maximum_interval` (String) Longest wait between retries (e.g., '100s'). Not less than `initial_interval`. When `initial_interval` is not set, the server compares it with its own default for that, normally 1s
+- `non_retryable_error_types` (List of String) Types of application errors after which the workflow is not retried
+
 
 
 

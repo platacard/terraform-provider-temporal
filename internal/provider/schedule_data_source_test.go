@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	commonv1 "go.temporal.io/api/common/v1"
 	schedulev1 "go.temporal.io/api/schedule/v1"
+	sdkv1 "go.temporal.io/api/sdk/v1"
 	taskqueuev1 "go.temporal.io/api/taskqueue/v1"
 	workflowv1 "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
@@ -340,6 +341,112 @@ data "temporal_schedule" "test" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("data.temporal_schedule.test", "search_attributes.%", "1"),
 					resource.TestCheckResourceAttr("data.temporal_schedule.test", "search_attributes."+prefix+"Keyword", `"operations"`),
+				),
+			},
+		},
+	})
+}
+
+func TestAccScheduleDataSource_WorkflowOptions(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("acceptance test")
+	}
+	scheduleName := "provider-test-ds-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	plainName := scheduleName + "-plain"
+	action := func() *workflowv1.NewWorkflowExecutionInfo {
+		return &workflowv1.NewWorkflowExecutionInfo{
+			WorkflowId:   "test-workflow-ds-options",
+			WorkflowType: &commonv1.WorkflowType{Name: "TestWorkflow"},
+			TaskQueue:    &taskqueuev1.TaskQueue{Name: "test-queue"},
+		}
+	}
+
+	everything := action()
+	everything.Input = &commonv1.Payloads{Payloads: []*commonv1.Payload{testAccJSONPayload(`"acct-1"`), testAccJSONPayload(`{ "limit":  42 }`), {Data: []byte{0xff, 0xfe}}}}
+	everything.RetryPolicy = &commonv1.RetryPolicy{
+		InitialInterval:        durationpb.New(90 * time.Second),
+		BackoffCoefficient:     1.5,
+		MaximumInterval:        durationpb.New(time.Hour),
+		NonRetryableErrorTypes: []string{"Fatal", "Denied"},
+	}
+	everything.Memo = &commonv1.Memo{Fields: map[string]*commonv1.Payload{
+		"team":   testAccJSONPayload(`"payments"`),
+		"limits": testAccJSONPayload(`{"daily":9007199254740993}`),
+	}}
+	everything.UserMetadata = &sdkv1.UserMetadata{Summary: testAccJSONPayload(`"Nightly <report>"`), Details: testAccJSONPayload(`"Line one\nLine two"`)}
+	testAccCreateSchedule(t, &workflowservice.CreateScheduleRequest{
+		Namespace:  "default",
+		ScheduleId: scheduleName,
+		Schedule: &schedulev1.Schedule{
+			Spec:   &schedulev1.ScheduleSpec{Interval: []*schedulev1.IntervalSpec{{Interval: durationpb.New(24 * time.Hour)}}},
+			Action: &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{StartWorkflow: everything}},
+			State:  &schedulev1.ScheduleState{Paused: true},
+		},
+	})
+
+	plain := action()
+	plain.RetryPolicy = &commonv1.RetryPolicy{}
+	testAccCreateSchedule(t, &workflowservice.CreateScheduleRequest{
+		Namespace:  "default",
+		ScheduleId: plainName,
+		Schedule: &schedulev1.Schedule{
+			Spec:   &schedulev1.ScheduleSpec{Interval: []*schedulev1.IntervalSpec{{Interval: durationpb.New(24 * time.Hour)}}},
+			Action: &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{StartWorkflow: plain}},
+			State:  &schedulev1.ScheduleState{Paused: true},
+		},
+	})
+
+	listSize := func(name string, path tfjsonpath.Path, size int) statecheck.StateCheck {
+		return statecheck.ExpectKnownValue("data.temporal_schedule."+name, path, knownvalue.ListSizeExact(size))
+	}
+	mapSize := func(name string, path tfjsonpath.Path, size int) statecheck.StateCheck {
+		return statecheck.ExpectKnownValue("data.temporal_schedule."+name, path, knownvalue.MapSizeExact(size))
+	}
+	workflow := tfjsonpath.New("action").AtMapKey("workflow")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: providerConfig + fmt.Sprintf(`
+data "temporal_schedule" "test" {
+  namespace   = "default"
+  schedule_id = "%s"
+}
+
+data "temporal_schedule" "plain" {
+  namespace   = "default"
+  schedule_id = "%s"
+}
+`, scheduleName, plainName),
+				ConfigStateChecks: []statecheck.StateCheck{
+					listSize("plain", workflow.AtMapKey("inputs"), 0),
+					mapSize("plain", workflow.AtMapKey("memo"), 0),
+					mapSize("plain", workflow.AtMapKey("search_attributes"), 0),
+					listSize("plain", workflow.AtMapKey("retry_policy").AtMapKey("non_retryable_error_types"), 0),
+					statecheck.ExpectKnownValue("data.temporal_schedule.plain", workflow.AtMapKey("retry_policy").AtMapKey("maximum_attempts"), knownvalue.Null()),
+					statecheck.ExpectKnownValue("data.temporal_schedule.plain", workflow.AtMapKey("retry_policy").AtMapKey("initial_interval"), knownvalue.Null()),
+					statecheck.ExpectKnownValue("data.temporal_schedule.plain", workflow.AtMapKey("input"), knownvalue.Null()),
+					statecheck.ExpectKnownValue("data.temporal_schedule.plain", workflow.AtMapKey("static_summary"), knownvalue.Null()),
+					statecheck.ExpectKnownValue("data.temporal_schedule.test", workflow.AtMapKey("retry_policy").AtMapKey("maximum_attempts"), knownvalue.Null()),
+					mapSize("test", workflow.AtMapKey("search_attributes"), 0),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.input", `"acct-1"`),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.inputs.#", "3"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.inputs.0", `"acct-1"`),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.inputs.1", `{ "limit":  42 }`),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.inputs.2", "//4="),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.retry_policy.initial_interval", "90s"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.retry_policy.backoff_coefficient", "1.5"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.retry_policy.maximum_interval", "1h"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.retry_policy.non_retryable_error_types.#", "2"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.retry_policy.non_retryable_error_types.0", "Fatal"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.memo.%", "2"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.memo.team", `"payments"`),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.memo.limits", `{"daily":9007199254740993}`),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.static_summary", "Nightly <report>"),
+					resource.TestCheckResourceAttr("data.temporal_schedule.test", "action.workflow.static_details", "Line one\nLine two"),
 				),
 			},
 		},

@@ -51,6 +51,27 @@ resource "temporal_schedule" "daily_cleanup" {
       execution_timeout = "1h"
       run_timeout       = "30m"
       task_timeout      = "10s"
+
+      retry_policy = {
+        initial_interval          = "10s"
+        backoff_coefficient       = 2
+        maximum_interval          = "5m"
+        maximum_attempts          = 5
+        non_retryable_error_types = ["InvalidArgument"]
+      }
+
+      # Memo and search attributes of the workflows that the schedule starts.
+      # Each value is the JSON encoding of the value.
+      memo = {
+        owner = jsonencode("platform-team")
+      }
+
+      search_attributes = {
+        Team = jsonencode("platform")
+      }
+
+      static_summary = "Daily cleanup"
+      static_details = "Removes data that is older than the retention period."
     }
   }
 

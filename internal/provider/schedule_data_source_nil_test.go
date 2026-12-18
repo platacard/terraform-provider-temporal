@@ -2,10 +2,11 @@ package provider
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	commonv1 "go.temporal.io/api/common/v1"
 	schedulev1 "go.temporal.io/api/schedule/v1"
 	workflowv1 "go.temporal.io/api/workflow/v1"
@@ -100,7 +101,7 @@ func TestScheduleDataSourceSpec_EmptyLists(t *testing.T) {
 	}
 }
 
-func TestConvertScheduleAction_SeveralArgumentsWarning(t *testing.T) {
+func TestConvertScheduleAction_SeveralArguments(t *testing.T) {
 	action := &schedulev1.ScheduleAction{Action: &schedulev1.ScheduleAction_StartWorkflow{
 		StartWorkflow: &workflowv1.NewWorkflowExecutionInfo{
 			WorkflowId: "wf",
@@ -110,14 +111,18 @@ func TestConvertScheduleAction_SeveralArgumentsWarning(t *testing.T) {
 			}},
 		},
 	}}
+	want := types.ListValueMust(types.StringType, []attr.Value{types.StringValue(`"acct-1"`), types.StringValue(`42`)})
 
 	for _, readOnly := range []bool{false, true} {
-		_, diags := convertScheduleAction(action, readOnly)
-		if len(diags) != 1 {
-			t.Fatalf("read-only %t: got %d diagnostics, want one warning: %v", readOnly, len(diags), diags)
+		model, diags := convertScheduleAction(action, readOnly)
+		if len(diags) != 0 {
+			t.Fatalf("read-only %t: unexpected diagnostics: %v", readOnly, diags)
 		}
-		if mentionsUpdate := strings.Contains(diags[0].Detail(), "Updating the schedule"); mentionsUpdate == readOnly {
-			t.Errorf("read-only %t: unexpected warning text: %s", readOnly, diags[0].Detail())
+		if got := model.Workflow.Input.ValueString(); got != `"acct-1"` {
+			t.Errorf("read-only %t: got input %q, want the first argument", readOnly, got)
+		}
+		if !model.Workflow.Inputs.Equal(want) {
+			t.Errorf("read-only %t: got inputs %s, want %s", readOnly, model.Workflow.Inputs, want)
 		}
 	}
 }

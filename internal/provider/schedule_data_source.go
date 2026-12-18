@@ -159,7 +159,12 @@ func (d *ScheduleDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 								Computed:            true,
 							},
 							"input": schema.StringAttribute{
-								MarkdownDescription: "Workflow input (JSON). Only the first argument is returned when the workflow is started with several, and input that is not text is base64-encoded. Both cases are reported with a warning",
+								MarkdownDescription: "Workflow input (JSON): the first argument when the workflow is started with several, all of which are in `inputs`. Input that is not text is base64-encoded, which is reported with a warning",
+								Computed:            true,
+							},
+							"inputs": schema.ListAttribute{
+								MarkdownDescription: "All workflow arguments, in order, each one as JSON. An argument that is not text is base64-encoded, which is reported with a warning. Empty when the workflow is started without arguments",
+								ElementType:         types.StringType,
 								Computed:            true,
 							},
 							"execution_timeout": schema.StringAttribute{
@@ -172,6 +177,51 @@ func (d *ScheduleDataSource) Schema(ctx context.Context, req datasource.SchemaRe
 							},
 							"task_timeout": schema.StringAttribute{
 								MarkdownDescription: "Task timeout",
+								Computed:            true,
+							},
+							"retry_policy": schema.SingleNestedAttribute{
+								MarkdownDescription: "How a failed workflow is retried. Null when the workflow is not retried. An argument that is null is left to the server default",
+								Computed:            true,
+								Attributes: map[string]schema.Attribute{
+									"initial_interval": schema.StringAttribute{
+										MarkdownDescription: "Wait before the first retry",
+										Computed:            true,
+									},
+									"backoff_coefficient": schema.Float64Attribute{
+										MarkdownDescription: "Factor by which the wait grows after each retry",
+										Computed:            true,
+									},
+									"maximum_interval": schema.StringAttribute{
+										MarkdownDescription: "Longest wait between retries",
+										Computed:            true,
+									},
+									"maximum_attempts": schema.Int64Attribute{
+										MarkdownDescription: "Number of attempts, the first one included. Null when the number is not limited",
+										Computed:            true,
+									},
+									"non_retryable_error_types": schema.ListAttribute{
+										MarkdownDescription: "Types of application errors after which the workflow is not retried",
+										ElementType:         types.StringType,
+										Computed:            true,
+									},
+								},
+							},
+							"memo": schema.MapAttribute{
+								MarkdownDescription: "Non-indexed key-value pairs for the workflows that the schedule starts. Each value is the JSON encoding of the memo value. A value that is not text is base64-encoded, which is reported with a warning",
+								ElementType:         types.StringType,
+								Computed:            true,
+							},
+							"search_attributes": schema.MapAttribute{
+								MarkdownDescription: "Indexed attributes for the workflows that the schedule starts. Each value is the JSON encoding of the attribute value",
+								ElementType:         types.StringType,
+								Computed:            true,
+							},
+							"static_summary": schema.StringAttribute{
+								MarkdownDescription: "Short description of the workflows that the schedule starts",
+								Computed:            true,
+							},
+							"static_details": schema.StringAttribute{
+								MarkdownDescription: "Longer description of the workflows that the schedule starts",
 								Computed:            true,
 							},
 						},

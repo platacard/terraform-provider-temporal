@@ -21,7 +21,11 @@ import (
 
 const scheduleSearchAttributesTimeout = 30 * time.Second
 
-type searchAttributeValueValidator struct{}
+// storedAsSent is for attributes that the server never encodes again, those of the workflow that
+// a schedule starts: any number is kept as it is written.
+type searchAttributeValueValidator struct {
+	storedAsSent bool
+}
 
 func (searchAttributeValueValidator) Description(_ context.Context) string {
 	return "value must be the JSON encoding of a string, a number, a boolean or a non-empty list of them"
@@ -31,7 +35,7 @@ func (v searchAttributeValueValidator) MarkdownDescription(ctx context.Context) 
 	return v.Description(ctx)
 }
 
-func (searchAttributeValueValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (v searchAttributeValueValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
 	if req.ConfigValue.IsUnknown() {
 		return
 	}
@@ -40,14 +44,14 @@ func (searchAttributeValueValidator) ValidateString(_ context.Context, req valid
 	if req.ConfigValue.IsNull() {
 		problem = "A null value is not a search attribute value. Remove the attribute instead."
 	} else {
-		problem = searchAttributeValueProblem(req.ConfigValue.ValueString())
+		problem = searchAttributeValueProblem(req.ConfigValue.ValueString(), !v.storedAsSent)
 	}
 	if problem != "" {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid Search Attribute Value", problem)
 	}
 }
 
-func searchAttributeValueProblem(text string) string {
+func searchAttributeValueProblem(text string, roundedOnUpdate bool) string {
 	value, ok := decodeSearchAttributeValue(text)
 	if !ok {
 		return fmt.Sprintf("%q is not JSON. Encode the value, for example with jsonencode(\"billing\").", text)
@@ -57,7 +61,11 @@ func searchAttributeValueProblem(text string) string {
 	case string, bool:
 		return ""
 	case json.Number:
-		return searchAttributeNumberProblem(value)
+		if roundedOnUpdate {
+			return searchAttributeNumberProblem(value)
+		}
+
+		return ""
 	case []any:
 		if len(value) == 0 {
 			return "An empty list is not a search attribute value. Remove the attribute instead."
@@ -66,6 +74,9 @@ func searchAttributeValueProblem(text string) string {
 			switch element := element.(type) {
 			case string, bool:
 			case json.Number:
+				if !roundedOnUpdate {
+					break
+				}
 				if problem := searchAttributeNumberProblem(element); problem != "" {
 					return problem
 				}

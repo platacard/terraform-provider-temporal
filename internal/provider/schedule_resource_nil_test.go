@@ -134,9 +134,10 @@ func TestConvertScheduleAction_Input(t *testing.T) {
 		warnings int
 	}{
 		{"one JSON argument", newAction(&commonv1.Payload{Data: []byte(`{"key":"value"}`)}), `{"key":"value"}`, 0},
-		{"several arguments", newAction(&commonv1.Payload{Data: []byte(`"acct-1"`)}, &commonv1.Payload{Data: []byte(`42`)}), `"acct-1"`, 1},
+		{"several arguments", newAction(&commonv1.Payload{Data: []byte(`"acct-1"`)}, &commonv1.Payload{Data: []byte(`42`)}), `"acct-1"`, 0},
 		{"binary argument", newAction(&commonv1.Payload{Data: []byte{0xff, 0xfe}}), "//4=", 1},
-		{"several arguments, the first one binary", newAction(&commonv1.Payload{Data: []byte{0xff, 0xfe}}, &commonv1.Payload{Data: []byte(`42`)}), "//4=", 2},
+		{"several arguments, the first one binary", newAction(&commonv1.Payload{Data: []byte{0xff, 0xfe}}, &commonv1.Payload{Data: []byte(`42`)}), "//4=", 1},
+		{"several arguments, the second one binary", newAction(&commonv1.Payload{Data: []byte(`42`)}, &commonv1.Payload{Data: []byte{0xff, 0xfe}}), "42", 1},
 	}
 	for _, c := range cases {
 		model, diags := convertScheduleAction(c.action, false)
@@ -677,9 +678,12 @@ func TestScheduleResource_UpdateWithUnconfirmedSearchAttributes(t *testing.T) {
 			SearchAttributes: types.MapValueMust(types.StringType, map[string]attr.Value{"Team": types.StringValue(team)}),
 			Spec:             &ScheduleSpecModel{CronItems: []types.String{types.StringValue(cron)}, TimeZone: types.StringValue("UTC")},
 			Action: &ScheduleActionModel{Workflow: &WorkflowActionModel{
-				WorkflowID:   types.StringValue("test-workflow"),
-				WorkflowType: types.StringValue("TestWorkflow"),
-				TaskQueue:    types.StringValue("test-queue"),
+				WorkflowID:       types.StringValue("test-workflow"),
+				WorkflowType:     types.StringValue("TestWorkflow"),
+				TaskQueue:        types.StringValue("test-queue"),
+				Inputs:           types.ListNull(types.StringType),
+				Memo:             types.MapNull(types.StringType),
+				SearchAttributes: types.MapNull(types.StringType),
 			}},
 			State: &ScheduleStateModel{
 				Paused:           types.BoolValue(false),

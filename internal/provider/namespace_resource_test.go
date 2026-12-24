@@ -112,6 +112,72 @@ func TestAccNamespaceWithoutOwnerEmail(t *testing.T) {
 	})
 }
 
+func TestAccNamespaceRename(t *testing.T) {
+	oldName := acctest.RandomWithPrefix("tf-acc-test")
+	newName := acctest.RandomWithPrefix("tf-acc-test")
+
+	config := func(name string) string {
+		return providerConfig + `
+				resource "temporal_namespace" "test" {
+					name        = "` + name + `"
+					description = "This is a test namespace"
+				}
+				`
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config(oldName),
+			},
+			{
+				Config: config(newName),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("temporal_namespace.test", plancheck.ResourceActionReplace),
+					},
+				},
+				Check: resource.TestCheckResourceAttr("temporal_namespace.test", "name", newName),
+			},
+		},
+	})
+}
+
+// A new name that is already in use must not take over the other namespace.
+func TestAccNamespaceRenameToExistingNamespace(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-test")
+	otherName := acctest.RandomWithPrefix("tf-acc-test")
+
+	config := func(name string) string {
+		return providerConfig + `
+				resource "temporal_namespace" "other" {
+					name        = "` + otherName + `"
+					description = "Other namespace"
+				}
+
+				resource "temporal_namespace" "test" {
+					name        = "` + name + `"
+					description = "This is a test namespace"
+					depends_on  = [temporal_namespace.other]
+				}
+				`
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config(name),
+			},
+			{
+				Config:      config(otherName),
+				ExpectError: regexp.MustCompile(`namespace\s+is\s+already\s+registered`),
+			},
+		},
+	})
+}
+
 func TestAccNamespaceAlreadyExsits(t *testing.T) {
 	nsName := acctest.RandomWithPrefix("tf-acc-test")
 

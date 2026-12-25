@@ -112,6 +112,40 @@ func TestAccNamespaceWithoutOwnerEmail(t *testing.T) {
 	})
 }
 
+func TestAccNamespaceWithoutDescription(t *testing.T) {
+	nsName := acctest.RandomWithPrefix("tf-acc-test")
+
+	config := func(description string) string {
+		return providerConfig + `
+				resource "temporal_namespace" "test" {
+					name = "` + nsName + `"
+					` + description + `
+				}
+				`
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			// Create without description
+			{
+				Config: config(""),
+				Check:  resource.TestCheckResourceAttr("temporal_namespace.test", "description", ""),
+			},
+			// Set description on an existing namespace
+			{
+				Config: config(`description = "This is a test namespace"`),
+				Check:  resource.TestCheckResourceAttr("temporal_namespace.test", "description", "This is a test namespace"),
+			},
+			// Removing description from the config keeps the existing value
+			{
+				Config: config(""),
+				Check:  resource.TestCheckResourceAttr("temporal_namespace.test", "description", "This is a test namespace"),
+			},
+		},
+	})
+}
+
 func TestAccNamespaceAlreadyExsits(t *testing.T) {
 	nsName := acctest.RandomWithPrefix("tf-acc-test")
 

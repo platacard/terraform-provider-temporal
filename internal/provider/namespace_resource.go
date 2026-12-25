@@ -92,10 +92,13 @@ func (r *NamespaceResource) Schema(ctx context.Context, req resource.SchemaReque
 				},
 			},
 			"description": schema.StringAttribute{
-				MarkdownDescription: "Namespace Description",
+				MarkdownDescription: "Namespace Description. Temporal cannot clear a description, so removing this keeps the current one.",
 				Optional:            true,
 				Computed:            true,
-				Default:             stringdefault.StaticString(""),
+				PlanModifiers: []planmodifier.String{
+					// Temporal ignores an empty description on update, like owner_email.
+					stringplanmodifier.UseStateForUnknown(),
+				},
 			},
 			"owner_email": schema.StringAttribute{
 				MarkdownDescription: "Namespace Owner Email",

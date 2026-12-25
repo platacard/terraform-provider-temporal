@@ -32,7 +32,7 @@ resource "temporal_namespace" "example" {
 
 - `active_cluster_name` (String) Active Cluster Name
 - `clusters` (List of String) Clusters
-- `description` (String) Namespace Description
+- `description` (String) Namespace Description. Temporal cannot clear a description, so removing this keeps the current one.
 - `history_archival_state` (String) History Archival State
 - `history_archival_uri` (String) History Archival URI
 - `is_global_namespace` (Boolean) Namespace is Global

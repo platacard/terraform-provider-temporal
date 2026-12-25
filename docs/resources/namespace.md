@@ -26,7 +26,7 @@ resource "temporal_namespace" "example" {
 
 ### Required
 
-- `name` (String) Namespace name
+- `name` (String) Namespace name. Temporal cannot rename a namespace, so changing this deletes the namespace and creates a new one.
 
 ### Optional
 

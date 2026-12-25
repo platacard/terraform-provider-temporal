@@ -81,8 +81,11 @@ func (r *NamespaceResource) Schema(ctx context.Context, req resource.SchemaReque
 
 		Attributes: map[string]schema.Attribute{
 			"name": schema.StringAttribute{
-				MarkdownDescription: "Namespace name",
+				MarkdownDescription: "Namespace name. Temporal cannot rename a namespace, so changing this deletes the namespace and creates a new one.",
 				Required:            true,
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
 			},
 			"id": schema.StringAttribute{
 				MarkdownDescription: "Namespace identifier",
